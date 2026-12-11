@@ -87,8 +87,8 @@ def check_font(f):
     flagged = overlap_glyphs(f)
     if flagged:
         fix = ("merge the overlaps in the source" if "fvar" in f else
-               "cut statics with overlaps removed (fontTools instancer OverlapMode.REMOVE, "
-               "fonttune statics)")
+               "run the overlaps step (--overlaps) or cut statics with overlaps removed "
+               "(fontTools instancer OverlapMode.REMOVE, fonttune statics)")
         warn.append(("overlap", f"{len(flagged)} glyphs flagged as overlapping ({', '.join(flagged[:3])}"
                                 f"{', ...' if len(flagged) > 3 else ''}): FreeType oversamples them; {fix}"))
     if "fvar" in f and "fpgm" in f:

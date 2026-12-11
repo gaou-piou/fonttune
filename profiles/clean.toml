@@ -2,3 +2,5 @@
 otf2ttf = true
 # Adds features that stay off until asked for; fonts without hidden alternates are untouched.
 alts = true
+# Merges the contours of glyphs flagged as overlapping (static TrueType, unhinted); others are untouched.
+overlaps = true

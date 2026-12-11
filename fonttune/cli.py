@@ -32,6 +32,7 @@ STEPS = [
     ("weights", "normalise OS/2 usWeightClass of static fonts (Apple, MiSans)"),
     ("trak", "remove / bake the Apple trak table, or add STAT so HarfBuzz applies it"),
     ("otf2ttf", "convert CFF outlines to TrueType (cu2qu); FreeType then autohints them"),
+    ("overlaps", "merge the contours of glyphs flagged as overlapping (static TrueType) and clear the flag"),
     ("even_spacing", "class-kerning GPOS lookup that evens out letter pairs"),
     ("pixel_grid", "round advances and kerning to whole pixels at one ppem"),
     ("hint", "ttfautohint bytecode (FreeType runs it at hintmedium/hintfull only; see `hintconf`)"),
@@ -42,7 +43,7 @@ STEPS = [
 STEP_KEYS = [k for k, _ in STEPS]
 
 DEFAULTS = {
-    "otf2ttf": False, "weights": False, "trak": "", "even_spacing": "",
+    "otf2ttf": False, "overlaps": False, "weights": False, "trak": "", "even_spacing": "",
     "pixel_grid": "", "hint": "", "nohint": False, "hint_mode": "auto", "hint_min": "auto",
     "hint_max": "auto", "hint_limit": "auto", "hint_xheight": "auto", "hint_xsnap": "auto",
     "alts": False, "features": "", "feature_target": "calt",
@@ -51,8 +52,8 @@ DEFAULTS = {
     # reports printed after the steps (fonttune/report.py); they never change a font
     "check": "", "xheight": False, "darken": "",
 }
-BOOLS = {"otf2ttf", "weights", "alts", "xheight", "nohint"}
-PROMPTED = ("otf2ttf", "weights", "trak", "even_spacing", "pixel_grid", "hint", "nohint", "alts",
+BOOLS = {"otf2ttf", "overlaps", "weights", "alts", "xheight", "nohint"}
+PROMPTED = ("otf2ttf", "overlaps", "weights", "trak", "even_spacing", "pixel_grid", "hint", "nohint", "alts",
             "features", "feature_suffix", "gasp", "check", "xheight", "darken")
 
 CONFIG = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "fonttune" / "config.toml"
@@ -132,6 +133,7 @@ def facts(fonts):
     from .steps.fix_weights import target
     from .steps.expose_alts import plan
     trak, gridable, hintable, variable, cff, weights = False, True, True, False, False, False
+    overlaps = 0
     for f in fonts:
         try:
             t = TTFont(f, lazy=True)
@@ -141,6 +143,12 @@ def facts(fonts):
         outlines = "glyf" in t or "CFF " in t
         variable |= "fvar" in t
         cff |= "CFF " in t or "CFF2" in t
+        if "glyf" in t and "fvar" not in t:
+            from .check import overlap_glyphs
+            try:
+                overlaps += bool(overlap_glyphs(t))
+            except Exception:  # noqa: BLE001 - a damaged glyf table is the steps' to report
+                pass
         w = target(t, warn=False)
         weights |= bool(w and w[1] != w[2])
         # ttfautohint hints a variable font at its default instance only: with
@@ -159,7 +167,7 @@ def facts(fonts):
     except ImportError:
         ft = False
     return {"trak": trak, "trak_usage": trak_usage(fonts) if trak else [], "gridable": gridable,
-            "hintable": hintable, "variable": variable, "cff": cff, "weights": weights, "alts": alts, "freetype": ft,
+            "hintable": hintable, "variable": variable, "cff": cff, "overlaps": overlaps, "weights": weights, "alts": alts, "freetype": ft,
             "fontbakery": bool(shutil.which("fontbakery")),
             "slight_xheight": slight_xheight(fonts) if ft else None}
 
@@ -385,6 +393,8 @@ def run(cfg, ns, fonts, out, dry):
             for w in todo:
                 w.unlink()
             ttfs = [w.with_suffix(".ttf") if w.suffix.lower() == ".otf" else w for w in ttfs]
+        elif step == "overlaps":
+            py("remove_overlaps", *(["--hint-follows"] if "hint" in plan else []), *ttfs)
         elif step == "even_spacing":
             d = step_dir("even")
             args = ["--ppem", cfg["ppem"]]
@@ -542,6 +552,8 @@ def main(argv=None):
         p.add_argument("--defaults", help="settings file/name used as the defaults the questions offer")
         p.add_argument("--config", help="read the settings from this file (no questions)")
         p.add_argument("--otf2ttf", action="store_true", default=None)
+        p.add_argument("--overlaps", action="store_true", default=None,
+                       help="merge overlapping contours of flagged glyphs (static TrueType)")
         p.add_argument("--weights", action="store_true", default=None)
         p.add_argument("--trak", help="'strip', 'stat', 'auto' (bake at the GNOME UI font size), 'usage' (bake "
                        "each family at the size GNOME uses it: interface, document or "

@@ -10,7 +10,18 @@ PKGBUILDs fetch it as a git source on `main`).
 Inputs are copied to `-o` first; steps edit the copies. A `fonttune.json` in
 the output records the version and the steps applied.
 
-Order: weights, trak, otf2ttf, even_spacing | pixel_grid, hint, alts, features, gasp.
+Order: weights, trak, otf2ttf, overlaps, even_spacing | pixel_grid, hint, alts, features, gasp.
+
+`overlaps` (`--overlaps`, on in the `clean` profile) merges the contours of the glyphs a static
+TrueType font flags as overlapping (OVERLAP_SIMPLE/COMPOUND) with skia-pathops and clears the
+flags: FreeType draws flagged glyphs with 4x4 oversampling, which moves 30-42% of the pixels at
+13-20 px (what `check` reports as `overlap`). Only the flagged glyphs are touched, and a font with
+none is not rewritten. Left alone, with a line saying why: variable fonts (their gvar deltas need
+the unmerged contours; cut statics with `fonttune statics`), CFF fonts (run otf2ttf: it never sets
+the flag) and fonts with bytecode (merging strips the instructions of the glyphs it changes),
+unless the `hint` step runs in the same plan and re-hints them. A glyph pathops cannot merge keeps
+its font unchanged; without `python-skia-pathops` the step is skipped. Measured on Google Sans and
+Roboto Flex statics: ink -0.4%, the flag alone was the rest of the pixel change.
 
 `alts` (`--alts`, on in the `clean` profile) is for fonts that draw alternate letters
 but reach them only through `aalt` (Google Sans: single-storey a, J with a bar,

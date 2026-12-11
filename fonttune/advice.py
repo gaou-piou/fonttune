@@ -3,7 +3,7 @@ from .steps.hint import PRESETS
 from .system import _gsettings, auto_ppem, hintstyle
 
 LABELS = [
-    ("otf2ttf", "CFF -> TrueType"), ("weights", "usWeightClass fix"), ("trak", "trak table"),
+    ("otf2ttf", "CFF -> TrueType"), ("overlaps", "merge flagged overlaps"), ("weights", "usWeightClass fix"), ("trak", "trak table"),
     ("even_spacing", "even spacing"), ("pixel_grid", "pixel grid (ppem)"),
     ("hint", "ttfautohint preset"), ("nohint", "hintnone snippet"),
     ("alts", "aalt alternates -> cvXX"),

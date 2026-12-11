@@ -151,6 +151,19 @@ def ask_config(cfg, facts, skip=()):
             "match the rest of the UI in weight and sharpness."
             "\n\nThe hint and pixel_grid steps need TrueType: say no here and they are "
             "skipped. Cost: slightly bigger files."), cfg["otf2ttf"])
+    if not facts.get("overlaps", 0) and ask("overlaps"):
+        skipped("overlaps", "no static TrueType font has glyphs flagged as overlapping")
+        cfg["overlaps"] = False
+    elif ask("overlaps"):
+        cfg["overlaps"] = yesno("overlaps", (
+            f"Merge the overlapping contours of {facts.get('overlaps')} font(s) and clear the flag?"
+            "\n\nGlyphs flagged OVERLAP_SIMPLE/COMPOUND are drawn by FreeType with 4x4 "
+            "oversampling, which changes 30-42% of the pixels at 13-20 px (Adwaita Sans, same "
+            "outlines, flag only). Fonts cut with fontTools' instancer or exported from some "
+            "editors flag every glyph. This merges the contours of the flagged glyphs with "
+            "skia-pathops and clears the flag; the shapes do not change (about 0.4% ink)."
+            "\n\nVariable fonts are left alone (their gvar deltas need the unmerged contours), "
+            "and so are fonts with bytecode unless the hint step re-hints them."), cfg["overlaps"])
     if not facts.get("weights", True) and ask("weights"):
         skipped("weights", "variable fonts take their weight from the wght axis"
                 if facts.get("variable") else "every usWeightClass already matches its style name")
