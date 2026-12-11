@@ -21,6 +21,11 @@ both are visible from fontconfig:
    exact: copy the bytes of 1 and 2 into 16 and 17, and likewise 21/22, for each
    platform/encoding/language that has a broken record.
 
+   Only broken records are touched. A font whose nameID 16 is a clean root of its
+   nameID 1 (Raveo, Inter: "Raveo Nerd Font Propo" over "Raveo Nerd Font Propo
+   Medium" / "Italic", with 17 = "Medium Italic") has a real typographic family
+   and keeps it; copying 1/2 over it would split a family of 84 styles into 84.
+
    This also silently broke the 80-$pkgname.conf shipped with a patched build:
    the family list is read out of the fonts, so it listed the "sage.fill" name
    and never matched a real font (bytecode hinting was never enabled).
@@ -55,8 +60,6 @@ import sys
 
 from fontTools.ttLib import TTFont
 
-# (id to repair, id it must equal)
-PAIRS = ((16, 1), (17, 2), (21, 1), (22, 2))
 # Long text records: a Mac-Roman copy of one of these is what overflows the table
 LONG_IDS = (10, 13, 14)
 # Records that carry the family name and have to follow a rename
@@ -81,18 +84,55 @@ def compiles(name_table, font):
         return False, str(exc)
 
 
+def _garbage(text, ref=""):
+    """Control characters, or (when the record it should resemble is plain ASCII) text with
+    no ASCII letter in it at all: the ASCII bytes of "sage.fill" read as UTF-16 give CJK."""
+    if any(ord(ch) < 32 or ch == "\ufffd" for ch in text):
+        return True
+    return (ref.isascii() and bool(ref.strip()) and not text.isascii()
+            and not any(ch.isascii() and ch.isalnum() for ch in text))
+
+
+def _intact_family(rec, src):
+    """A typographic family record that FontForge did not mangle: the same text as the
+    RIBBI family (Apple), or a clean root of it ("Raveo Nerd Font Propo" under "Raveo
+    Nerd Font Propo Medium": most families keep their weight and width names in nameID 1
+    and 17). The "sage.fill" garbage is neither."""
+    want, have = rec.toUnicode().casefold(), src.toUnicode().casefold()
+    if _garbage(want, have) or not want.strip() or not have.strip():
+        return False
+    return want == have or have.startswith(want)
+
+
 def repair_typographic_ids(name):
+    """Repair only the records that are broken: a family record (16/21) that is not a
+    clean root of nameID 1 takes 1 and its style record 2; a style record (17/22) with
+    garbage in it is taken from 2 on its own. A real typographic family (nameID 16 a
+    clean root of 1) is left as it is: overwriting it with 1/2 would collapse a family
+    of many styles into one RIBBI family per style."""
     fixed = []
     by_key = {}
     for rec in name.names:
         by_key.setdefault((rec.platformID, rec.platEncID, rec.langID), {})[rec.nameID] = rec
+    win = by_key.get((3, 1, 0x409), {})
     for key, ids in by_key.items():
-        for want, source in PAIRS:
-            rec, src = ids.get(want), ids.get(source)
-            if rec is None or src is None or rec.string == src.string:
-                continue
-            fixed.append((want, key, rec.toUnicode()[:40]))
-            rec.string = src.string
+        for fam_id, sub_id in ((16, 17), (21, 22)):
+            fam, src = ids.get(fam_id), ids.get(1)
+            fam_broken = fam is not None and src is not None and not _intact_family(fam, src)
+            wf, ws = win.get(fam_id), win.get(1)
+            if fam_broken and key != (3, 1, 0x409) and wf is not None and ws is not None \
+                    and _intact_family(wf, ws) and not _garbage(fam.toUnicode(), src.toUnicode()):
+                # the Windows records are sound and this platform's differ only in spelling
+                # (Nerd Fonts writes "GeistMono NF" in one and "GeistMono Nerd Font" in the
+                # other): not FontForge's garbage, so leave it
+                fam_broken = False
+            for want, source in ((fam_id, 1), (sub_id, 2)):
+                rec, srec = ids.get(want), ids.get(source)
+                if rec is None or srec is None or rec.string == srec.string:
+                    continue
+                if fam_broken or _garbage(rec.toUnicode(), srec.toUnicode()):
+                    fixed.append((want, key, rec.toUnicode()[:40]))
+                    rec.string = srec.string
     return fixed
 
 
