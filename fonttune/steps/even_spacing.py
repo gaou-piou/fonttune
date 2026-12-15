@@ -17,7 +17,7 @@ by hand (the metric should ask for roughly those kerns); --max/--min follow the 
 size (1 px / 0.1 px). Any of --depth --strength --max --min overrides its fit.
 """
 import argparse, os, statistics, unicodedata
-from fontTools.ttLib import TTFont
+from fontTools.ttLib import TTFont, newTable
 from fontTools.pens.basePen import BasePen
 from fontTools.otlLib.builder import buildPairPosClassesSubtable, buildValue
 from fontTools.ttLib.tables import otTables as ot
@@ -149,17 +149,61 @@ def calibrate(blocks, kern, cmap, a):
     return best
 
 
+def ensure_kern_feature(f):
+    """Give the font a GPOS 'kern' feature when it has none (no GPOS table at all, or
+    a GPOS with no features, as GFS Neohellenic Bold ships), switched on in the default
+    language system of every script. Returns the GPOS table."""
+    if "GPOS" not in f:
+        f["GPOS"] = newTable("GPOS"); f["GPOS"].table = gpos = ot.GPOS()
+        gpos.Version = 0x00010000
+        gpos.ScriptList = ot.ScriptList(); gpos.ScriptList.ScriptRecord = []
+        gpos.FeatureList = ot.FeatureList(); gpos.FeatureList.FeatureRecord = []
+        gpos.LookupList = ot.LookupList(); gpos.LookupList.Lookup = []
+    gpos = f["GPOS"].table
+    if gpos.ScriptList is None:
+        gpos.ScriptList = ot.ScriptList(); gpos.ScriptList.ScriptRecord = []
+    if gpos.FeatureList is None:
+        gpos.FeatureList = ot.FeatureList(); gpos.FeatureList.FeatureRecord = []
+    if gpos.LookupList is None:
+        gpos.LookupList = ot.LookupList(); gpos.LookupList.Lookup = []
+    gpos.LookupList.LookupCount = len(gpos.LookupList.Lookup)
+    gpos.ScriptList.ScriptCount = len(gpos.ScriptList.ScriptRecord)
+    if any(fr.FeatureTag == "kern" for fr in gpos.FeatureList.FeatureRecord):
+        return gpos
+    if not gpos.ScriptList.ScriptRecord:      # DFLT/dflt, so every script falls back to it
+        ls = ot.LangSys(); ls.LookupOrder = None; ls.ReqFeatureIndex = 0xFFFF
+        ls.FeatureIndex = []; ls.FeatureCount = 0
+        sc = ot.Script(); sc.DefaultLangSys = ls; sc.LangSysRecord = []
+        rec = ot.ScriptRecord(); rec.ScriptTag = "DFLT"; rec.Script = sc
+        gpos.ScriptList.ScriptRecord.append(rec); gpos.ScriptList.ScriptCount = 1
+    feat = ot.Feature(); feat.FeatureParams = None; feat.LookupListIndex = []; feat.LookupCount = 0
+    rec = ot.FeatureRecord(); rec.FeatureTag = "kern"; rec.Feature = feat
+    # the feature list stays sorted by tag (the spec asks for it): insert, renumber
+    recs = gpos.FeatureList.FeatureRecord
+    pos = next((i for i, r in enumerate(recs) if r.FeatureTag > "kern"), len(recs))
+    recs.insert(pos, rec)
+    gpos.FeatureList.FeatureCount = len(recs)
+    for sr in gpos.ScriptList.ScriptRecord:
+        langs = [sr.Script.DefaultLangSys] + [lr.LangSys for lr in sr.Script.LangSysRecord]
+        for ls in langs:
+            if ls is None: continue
+            ls.FeatureIndex = [i + (i >= pos) for i in ls.FeatureIndex] + [pos]
+            ls.FeatureCount = len(ls.FeatureIndex)
+            if ls.ReqFeatureIndex != 0xFFFF and ls.ReqFeatureIndex >= pos: ls.ReqFeatureIndex += 1
+    return gpos
+
+
 def process(path, a):
     f = TTFont(path); gs = f.getGlyphSet(); cmap = f.getBestCmap(); hmtx = f["hmtx"]
     upm = f["head"].unitsPerEm; os2 = f["OS/2"]
     if f["post"].isFixedPitch:
         print(f"==> even_spacing: {os.path.basename(path)}: monospaced, skipped"); return
-    if "GPOS" not in f or not any(fr.FeatureTag == "kern" for fr in f["GPOS"].table.FeatureList.FeatureRecord):
-        print(f"==> even_spacing: {os.path.basename(path)}: no GPOS kern feature, skipped"); return
     zone = {"lower": getattr(os2, "sxHeight", 0) or upm // 2,
             "upper": getattr(os2, "sCapHeight", 0) or int(upm * .7)}
     sc = upm / 1000
-    gpos = f["GPOS"].table; kern = kern_lookup(gpos)
+    has_kern = "GPOS" in f and any(fr.FeatureTag == "kern" for fr in f["GPOS"].table.FeatureList.FeatureRecord)
+    gpos = f["GPOS"].table if "GPOS" in f else None
+    kern = kern_lookup(gpos) if has_kern else (lambda a, b: 0)
     scripts = SCRIPTS if a.script == "all" else a.script.split(",")
     blocks, members = [], []      # blocks: (profiles, zone height); members: base -> glyph set
     for script in scripts:
@@ -212,6 +256,7 @@ def process(path, a):
               f"{statistics.pstdev(after)/sc:.1f}   ({len(pairs)} class pairs)")
     if not a.out: return
     if pairs:
+        gpos = ensure_kern_feature(f)
         sub = buildPairPosClassesSubtable(pairs, f.getReverseGlyphMap())
         lk = ot.Lookup(); lk.LookupType = 2; lk.LookupFlag = 0; lk.SubTable = [sub]; lk.SubTableCount = 1
         gpos.LookupList.Lookup.append(lk); gpos.LookupList.LookupCount += 1

@@ -1,0 +1,16 @@
+{
+  "id": "session-1794309442586",
+  "startedAt": "2026-11-10T11:17:22.586Z",
+  "platform": "linux",
+  "cwd": "/mnt/SSD/packaging/fonttune",
+  "context": {},
+  "metrics": {
+    "edits": 3,
+    "commands": 0,
+    "tasks": 0,
+    "errors": 0
+  },
+  "restoredAt": "2026-11-10T11:40:58.766Z",
+  "endedAt": "2026-11-11T10:24:37.197Z",
+  "duration": 83234611
+}
