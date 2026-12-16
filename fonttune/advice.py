@@ -7,7 +7,7 @@ LABELS = [
     ("even_spacing", "even spacing"), ("pixel_grid", "pixel grid (ppem)"),
     ("hint", "ttfautohint preset"), ("nohint", "hintnone snippet"),
     ("alts", "aalt alternates -> cvXX"),
-    ("features", "baked features"),
+    ("features", "baked features"), ("feature_cmap", "alternates encoded (hinted)"),
     ("feature_suffix", "family suffix"), ("gasp", "gasp table"),
     ("check", "report: check"), ("xheight", "report: x-height sizes"),
     ("darken", "report: darken (ink %)"),
@@ -71,6 +71,8 @@ def summary(cfg):
     lines = []
     for k, label in LABELS:
         v = cfg.get(k, "")
+        if k == "feature_cmap" and not cfg.get("features"):
+            v = False                       # nothing is baked, so there is nothing to encode
         if k == "hint" and _on(v):
             extra = [f"{x[5:]}={cfg[x]}" for x in ("hint_mode", "hint_min", "hint_max",
                                                     "hint_limit", "hint_xheight", "hint_xsnap")

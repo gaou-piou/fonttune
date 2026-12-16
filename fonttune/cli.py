@@ -33,6 +33,7 @@ STEPS = [
     ("trak", "remove / bake the Apple trak table, or add STAT so HarfBuzz applies it"),
     ("otf2ttf", "convert CFF outlines to TrueType (cu2qu); FreeType then autohints them"),
     ("overlaps", "merge the contours of glyphs flagged as overlapping (static TrueType) and clear the flag"),
+    ("feature_cmap", "encode the alternates the baked features substitute, so they are hinted like letters"),
     ("even_spacing", "class-kerning GPOS lookup that evens out letter pairs"),
     ("pixel_grid", "round advances and kerning to whole pixels at one ppem"),
     ("hint", "ttfautohint bytecode (FreeType runs it at hintmedium/hintfull only; see `hintconf`)"),
@@ -46,13 +47,13 @@ DEFAULTS = {
     "otf2ttf": False, "overlaps": False, "weights": False, "trak": "", "even_spacing": "",
     "pixel_grid": "", "hint": "", "nohint": False, "hint_mode": "auto", "hint_min": "auto",
     "hint_max": "auto", "hint_limit": "auto", "hint_xheight": "auto", "hint_xsnap": "auto",
-    "alts": False, "features": "", "feature_target": "calt",
+    "alts": False, "features": "", "feature_target": "calt", "feature_cmap": True,
     "feature_family": "", "feature_suffix": "", "gasp": "keep", "ppem": 16.0,
     "even_strength": "auto", "even_depth": "auto", "even_max": "auto", "even_min": "auto",
     # reports printed after the steps (fonttune/report.py); they never change a font
     "check": "", "xheight": False, "darken": "",
 }
-BOOLS = {"otf2ttf", "overlaps", "weights", "alts", "xheight", "nohint"}
+BOOLS = {"otf2ttf", "overlaps", "weights", "alts", "xheight", "nohint", "feature_cmap"}
 PROMPTED = ("otf2ttf", "overlaps", "weights", "trak", "even_spacing", "pixel_grid", "hint", "nohint", "alts",
             "features", "feature_suffix", "gasp", "check", "xheight", "darken")
 
@@ -315,6 +316,8 @@ def resolve_features(cfg, files, ns):
 def active(cfg, key):
     if key == "features":
         return bool(cfg["features"] or cfg["feature_suffix"])
+    if key == "feature_cmap":
+        return bool(cfg["features"] and cfg["feature_cmap"])
     return cfg.get(key) not in (False, "", "keep", None)
 
 
@@ -364,6 +367,14 @@ def run(cfg, ns, fonts, out, dry):
             shutil.move(t, workdir / t.name)
         d.rmdir()
 
+    baked = {}
+
+    def feature_tags():
+        """The tags to bake, resolved once: feature_cmap and features must agree."""
+        if "tags" not in baked:
+            baked["tags"] = resolve_features(cfg, ttfs, ns) if cfg["features"] else ""
+        return baked["tags"]
+
     for step in plan:
         if step == "weights":
             py("fix_weights", *ttfs)
@@ -395,6 +406,13 @@ def run(cfg, ns, fonts, out, dry):
             ttfs = [w.with_suffix(".ttf") if w.suffix.lower() == ".otf" else w for w in ttfs]
         elif step == "overlaps":
             py("remove_overlaps", *(["--hint-follows"] if "hint" in plan else []), *ttfs)
+        elif step == "feature_cmap":
+            tags = feature_tags()
+            if tags:
+                args = ["--features", tags]
+                for sk in ns.feature_skip:
+                    args += ["--skip", sk]
+                py("feature_cmap", *args, *ttfs)
         elif step == "even_spacing":
             d = step_dir("even")
             args = ["--ppem", cfg["ppem"]]
@@ -432,7 +450,7 @@ def run(cfg, ns, fonts, out, dry):
         elif step == "alts":
             py("expose_alts", *ttfs)
         elif step == "features":
-            tags = resolve_features(cfg, ttfs, ns) if cfg["features"] else ""
+            tags = feature_tags()
             if tags:
                 args = ["--features", tags, "--target", cfg["feature_target"]]
                 if cfg["feature_family"]:
@@ -569,6 +587,9 @@ def main(argv=None):
                        help="expose alternates hidden in aalt as cvXX features")
         p.add_argument("--features", help="tag list or 'fonts.conf'")
         p.add_argument("--feature-target", dest="feature_target")
+        p.add_argument("--no-feature-cmap", dest="feature_cmap", action="store_false", default=None,
+                       help="keep the cmap as it is when features are baked (the alternates then stay "
+                            "unhinted: FreeType's autohinter finds a glyph's script through the cmap)")
         p.add_argument("--feature-family", dest="feature_family")
         p.add_argument("--feature-suffix", dest="feature_suffix",
                        help="append to every family name (' Alt'), also where no feature applies")

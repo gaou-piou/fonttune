@@ -10,7 +10,7 @@ PKGBUILDs fetch it as a git source on `main`).
 Inputs are copied to `-o` first; steps edit the copies. A `fonttune.json` in
 the output records the version and the steps applied.
 
-Order: weights, trak, otf2ttf, overlaps, even_spacing | pixel_grid, hint, alts, features, gasp.
+Order: weights, trak, otf2ttf, overlaps, feature_cmap, even_spacing | pixel_grid, hint, alts, features, gasp.
 
 `overlaps` (`--overlaps`, on in the `clean` profile) merges the contours of the glyphs a static
 TrueType font flags as overlapping (OVERLAP_SIMPLE/COMPOUND) with skia-pathops and clears the
@@ -22,6 +22,22 @@ the flag) and fonts with bytecode (merging strips the instructions of the glyphs
 unless the `hint` step runs in the same plan and re-hints them. A glyph pathops cannot merge keeps
 its font unchanged; without `python-skia-pathops` the step is skipped. Measured on Google Sans and
 Roboto Flex statics: ink -0.4%, the flag alone was the rest of the pixel change.
+
+`feature_cmap` runs whenever `features` bakes something (`--no-feature-cmap`,
+`FONTTUNE_FEATURE_CMAP=false` turn it off). A feature baked into `calt` makes every renderer draw
+the alternate, but the alternate glyph (alpha.ss01) is reached only through GSUB, and FreeType's
+autohinter (like ttfautohint) finds a glyph's script through the cmap: an unencoded glyph is not
+snapped to the blue zones at all. Akt at 14.67 ppem: x-height 8.0 px for omicron, 7.2-7.4 px for
+alpha.ss01 / iota.ss02 / pi.ss02 / tau.ss02 / kappa.cv07 (every size from 8 to 24 ppem, hintslight
+and hintmedium). The step follows each encoded character through the single (type 1) and
+alternate (type 3) substitutions of the baked tags, in lookup order, and points the cmap at the
+glyph it ends on: the text shapes to the same glyphs, now hinted like any letter (0 of 98 sizes
+unequal afterwards). It runs before even_spacing/hint, so kerning classes and ttfautohint see the
+alternates too. Left alone, with the reason printed: contextual lookups, glyphs that are already
+encoded, and a character that a ccmp/locl/liga/rlig/clig/calt/rvrn lookup outside the baked set
+still reads (`f` when `fi` is a ligature). `--feature-skip` applies to it as to `features`.
+Features that stay optional (CSS, fontfeatures) cannot be fixed this way: their alternates are
+still unhinted when switched on.
 
 `alts` (`--alts`, on in the `clean` profile) is for fonts that draw alternate letters
 but reach them only through `aalt` (Google Sans: single-storey a, J with a bar,
