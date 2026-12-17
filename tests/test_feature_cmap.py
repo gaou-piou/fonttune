@@ -15,6 +15,7 @@ MAKE = ROOT / "fonttune" / "steps" / "make_features.py"
 
 FEA = """
 languagesystem DFLT dflt;
+feature calt { sub o c' by c.calt; } calt;
 feature ccmp { sub f i by f_i; } ccmp;
 feature liga { sub f f by f_f; } liga;
 feature ss01 { sub a by a.ss01; } ss01;
@@ -23,7 +24,7 @@ feature cv01 { sub alpha from [alpha.cv01 alpha.cv01b]; } cv01;
 feature ss03 { sub b' c by b.ss03; } ss03;
 feature sups { sub o by o.sups; } sups;
 """
-NAMES = ["a", "a.ss01", "a.ss02", "alpha", "alpha.cv01", "alpha.cv01b", "b", "b.ss03", "c",
+NAMES = ["a", "a.ss01", "a.ss02", "alpha", "alpha.cv01", "alpha.cv01b", "b", "b.ss03", "c", "c.calt",
          "f", "f.ss02", "i", "f_i", "f_f", "o", "o.ss02", "o.sups"]
 CMAP = {0x61: "a", 0x3b1: "alpha", 0x62: "b", 0x63: "c", 0x66: "f", 0x69: "i", 0x6f: "o"}
 
@@ -83,6 +84,17 @@ def test_contextual_and_unbaked_features_are_not_touched(tmp_path):
     assert cmap_of(f)[0x6f] == "o"      # ss02/sups were not baked
 
 
+def test_character_that_is_only_context_is_encoded_and_the_context_follows(tmp_path):
+    """calt reads o only as the backtrack of `o c`: the alternate joins that context."""
+    f = make(tmp_path / "t.ttf")
+    r = run("--features", "ss02", f)
+    assert cmap_of(f)[0x6f] == "o.ss02"
+    assert "o not re-encoded" not in r.stdout
+    cov = [c for t in TTFont(f)["GSUB"].table.LookupList.Lookup for st in t.SubTable
+           for c in getattr(getattr(st, "ExtSubTable", st), "BacktrackCoverage", [])]
+    assert any("o" in c.glyphs and "o.ss02" in c.glyphs for c in cov)
+
+
 def test_missing_tag_changes_nothing(tmp_path):
     f = make(tmp_path / "t.ttf")
     before = f.read_bytes()
@@ -131,5 +143,5 @@ def test_text_shapes_the_same_after_baking(tmp_path):
         subprocess.run([sys.executable, "-I", str(MAKE), "--features", tags, f], check=True,
                        capture_output=True)
     assert run("--features", tags, b).returncode == 0
-    for text in ("a", "αaο", "fi", "ff", "fa", "oaf", "bc", "afia"):
+    for text in ("a", "αaο", "fi", "ff", "fa", "oaf", "bc", "afia", "oc", "ooc", "aoc"):
         assert shape(a, text) == shape(b, text), text

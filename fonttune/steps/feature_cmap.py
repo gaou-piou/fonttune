@@ -33,7 +33,10 @@ What it leaves alone
     (ccmp, locl, rlig, liga, clig, calt, rvrn) that is not one of the baked
     ones. Pointing the cmap at the alternate would hide the character from
     that lookup (fi would stop being a ligature once f is f.ss02). These are
-    listed with the feature that reads them;
+    listed with the feature that reads them. One case is not left alone: when
+    the glyph is only context (backtrack or lookahead) of a contextual lookup,
+    as a capital is for the colon rule of calt, the alternate is added to
+    that context, so the rule still fires and the character can be encoded;
   * glyphs that are already encoded.
 
 Usage
@@ -112,8 +115,63 @@ def glyphs_read(lookup):
     return seen
 
 
+def glyphs_in(st):
+    """glyphs_read for one subtable."""
+    class One:
+        SubTable = [st]
+    return glyphs_read(One)
+
+
+CHAIN_COVERAGE = ("BacktrackCoverage", "LookAheadCoverage")
+CHAIN_CLASSES = ("BacktrackClassDef", "LookAheadClassDef")
+
+
+def only_context(lookup, g):
+    """True when every subtable that mentions glyph g uses it as backtrack or
+    lookahead of a chaining context (format 2 or 3), never as a glyph the rule
+    substitutes or matches first; those can be extended (mirror) with the
+    alternate. Any other use returns False."""
+    for st in subtables(lookup):
+        if g not in glyphs_in(st):
+            continue
+        if type(st).__name__ != "ChainContextSubst" or st.Format not in (2, 3):
+            return False
+        if st.Format == 3:
+            if any(g in c.glyphs for c in st.InputCoverage):
+                return False
+        else:
+            if g in st.Coverage.glyphs:
+                return False
+            icd = st.InputClassDef
+            if icd is not None and icd.classDefs.get(g, 0):
+                return False
+    return True
+
+
+def mirror(font, lookup, pairs):
+    """Wherever a glyph of pairs ({glyph: alternate}) is context of lookup, make
+    the alternate context too, in the same class."""
+    order = font.getReverseGlyphMap()
+    for st in subtables(lookup):
+        if st.Format == 3:
+            for name in CHAIN_COVERAGE:
+                for cov in getattr(st, name):
+                    add = [pairs[g] for g in cov.glyphs if g in pairs and pairs[g] not in cov.glyphs]
+                    if add:
+                        cov.glyphs = sorted(cov.glyphs + add, key=order.__getitem__)
+        else:
+            for name in CHAIN_CLASSES:
+                cd = getattr(st, name)
+                if cd is None:
+                    continue
+                for g, alt in pairs.items():
+                    if cd.classDefs.get(g, 0):
+                        cd.classDefs[alt] = cd.classDefs[g]
+
+
 def plan(font, tags):
-    """-> (swap {glyph: glyph}, skipped {glyph: why}, complex [lookup index])."""
+    """-> (swap {glyph: glyph}, skipped {glyph: why}, complex [lookup index],
+    contexts {lookup index: {glyph: alternate}} to extend with mirror())."""
     gsub = font["GSUB"].table
     lookups = gsub.LookupList.Lookup
     chosen = sorted(set().union(*(lookups_of(gsub, t) for t in tags)))
@@ -132,7 +190,7 @@ def plan(font, tags):
     for i in complex_:
         readers[i] = ("a contextual lookup of the baked features", glyphs_read(lookups[i]))
 
-    swap, skipped = {}, {}
+    swap, skipped, contexts = {}, {}, {}
     for g in sorted(encoded):
         cur = g
         for i in chosen:
@@ -141,12 +199,14 @@ def plan(font, tags):
                 cur = m[cur]
         if cur == g or cur in encoded:
             continue
-        who = sorted({tag for tag, read in readers.values() if g in read})
-        if who:
-            skipped[g] = ", ".join(who)
-        else:
-            swap[g] = cur
-    return swap, skipped, complex_
+        reading = {i: tag for i, (tag, read) in readers.items() if g in read}
+        if reading and not all(only_context(lookups[i], g) for i in reading):
+            skipped[g] = ", ".join(sorted(set(reading.values())))
+            continue
+        swap[g] = cur
+        for i in reading:
+            contexts.setdefault(i, {})[g] = cur
+    return swap, skipped, complex_, contexts
 
 
 def main():
@@ -175,11 +235,14 @@ def main():
         if not use:
             print(f"  {short}: none of the baked features is in this font, cmap kept")
             continue
-        swap, skipped, complex_ = plan(font, use)
+        swap, skipped, complex_, contexts = plan(font, use)
         name = font["name"].getDebugName(16) or font["name"].getDebugName(1)
         cmap = font.getBestCmap()
         chars = {g: [c for c, n in cmap.items() if n == g] for g in swap}
         if not a.dry_run:
+            lookups = font["GSUB"].table.LookupList.Lookup
+            for i, pairs in contexts.items():
+                mirror(font, lookups[i], pairs)
             if swap:
                 for t in font["cmap"].tables:
                     if not t.isUnicode() or t.format == 14:
