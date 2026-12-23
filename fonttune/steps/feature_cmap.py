@@ -25,19 +25,28 @@ the autohinter now sees an ordinary letter.
 Only features that are on for ALL text are worth this: it is the same decision
 as baking them, so it follows the `features` step and takes the same tags.
 
+Lookups that read the character
+-------------------------------
+Another lookup may read the character's old glyph: a ligature (fi, or the
+hidden logo ligatures of Google Sans, which alone kept its `a` unencoded), an
+optional feature (smcp), the context of a calt rule. Once the cmap points at
+the alternate that lookup only ever sees the alternate, so it is taught to treat
+the alternate as it treated the old glyph (gsub_alike.py). Text shaped with the
+default features comes out as before; optional features (smcp, tnum, ...) get
+the missing entries and keep the rules the font already has for the alternate.
+Turning calt off no longer brings the old form back: the cmap has the new one.
+
 What it leaves alone
 --------------------
-  * contextual and multiple/ligature substitutions: they depend on the
-    neighbours, so no single glyph answers "what is this character now";
-  * a character whose glyph is also read by a lookup of an always-on feature
-    (ccmp, locl, rlig, liga, clig, calt, rvrn) that is not one of the baked
-    ones. Pointing the cmap at the alternate would hide the character from
-    that lookup (fi would stop being a ligature once f is f.ss02). These are
-    listed with the feature that reads them. One case is not left alone: when
-    the glyph is only context (backtrack or lookahead) of a contextual lookup,
-    as a capital is for the colon rule of calt, the alternate is added to
-    that context, so the rule still fires and the character can be encoded;
-  * glyphs that are already encoded.
+  * contextual and multiple/ligature substitutions of the baked features: they
+    depend on the neighbours, so no single glyph answers "what is this
+    character now";
+  * a character some lookup cannot treat the same way in both forms (a ligature
+    spelled with the alternate only, or giving another glyph in the end):
+    encoding it would change the text. These are listed with the features of
+    that lookup (optional features never count);
+  * glyphs that are already encoded (a Private Use code, as Inter gives its
+    alternates, does not count: the autohinter knows no script for it).
 
 Usage
 -----
@@ -49,22 +58,20 @@ The font is edited in place, or written to -o OUTDIR under the same name.
 """
 import argparse
 import os
+import re
 import sys
 from pathlib import Path
 
 from fontTools.ttLib import TTFont
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from gsub_alike import Refused, called_by, edits, produced, subtables  # noqa: E402
 from make_features import SkipRule, all_features, identity, lookups_of  # noqa: E402
 
-# Features every shaper applies to all text; a lookup of one of these that
-# reads a glyph must keep seeing the character it was written for.
-ALWAYS_ON = ("ccmp", "locl", "rlig", "liga", "clig", "calt", "rvrn", "rclt")
-
-
-def subtables(lookup):
-    for st in lookup.SubTable:
-        yield getattr(st, "ExtSubTable", st)
+# Features no shaper applies unless asked. Everything else (calt, liga, ccmp,
+# locl, the script shaping features) reaches ordinary text, which must not change.
+OPTIONAL = re.compile(r"aalt|salt|ss\d\d|cv\d\d|smcp|c2sc|pcap|c2pc|unic|titl|onum|lnum|pnum|tnum|"
+                      r"zero|case|sups|subs|sinf|ordn|swsh|cswh|dlig|hlig|hist|nalt|ornm|afrc")
 
 
 def simple_map(lookup):
@@ -86,127 +93,129 @@ def simple_map(lookup):
     return out
 
 
-def glyphs_read(lookup):
-    """Every glyph name a lookup mentions as something to match (coverage,
-    classes, context, ligature components). Outputs are included too, which
-    only makes the check below more cautious."""
-    seen = set()
-
-    def walk(o, depth=0):
-        if depth > 12 or o is None:
-            return
-        if isinstance(o, str):
-            seen.add(o)
-        elif isinstance(o, (list, tuple)):
-            for x in o:
-                walk(x, depth + 1)
-        elif isinstance(o, dict):
-            for k, v in o.items():
-                walk(k, depth + 1)
-                walk(v, depth + 1)
-        elif hasattr(o, "__dict__"):
-            for k, v in vars(o).items():
-                if k in ("Format", "LookupType", "LookupFlag"):
-                    continue
-                walk(v, depth + 1)
-
-    for st in subtables(lookup):
-        walk(st)
-    return seen
+def runs(gsub):
+    """-> ({lookup index: {when it runs}}, {lookup index: {feature tags}}) for
+    every lookup a feature reaches, directly or through a contextual lookup.
+    Lookups apply in index order; rvrn has its own stage before all others."""
+    records = gsub.FeatureList.FeatureRecord
+    features = [(fr.FeatureTag, fr.Feature) for fr in records]
+    variations = getattr(gsub, "FeatureVariations", None)
+    for rec in variations.FeatureVariationRecord if variations else []:
+        features += [(records[s.FeatureIndex].FeatureTag, s.Feature)
+                     for s in rec.FeatureTableSubstitution.SubstitutionRecord]
+    when, tags = {}, {}
+    for tag, feature in features:
+        for i in feature.LookupListIndex:
+            when.setdefault(i, set()).add(-1 if tag == "rvrn" else i)
+            tags.setdefault(i, set()).add(tag)
+    todo = list(when)
+    while todo:
+        i = todo.pop()
+        for j in called_by(gsub.LookupList.Lookup[i]):
+            if when[i] - when.get(j, set()) or tags[i] - tags.get(j, set()):
+                when.setdefault(j, set()).update(when[i])
+                tags.setdefault(j, set()).update(tags[i])
+                todo.append(j)
+    return when, tags
 
 
-def glyphs_in(st):
-    """glyphs_read for one subtable."""
-    class One:
-        SubTable = [st]
-    return glyphs_read(One)
+def private_use(code):
+    return 0xE000 <= code <= 0xF8FF or code >= 0xF0000
 
 
-CHAIN_COVERAGE = ("BacktrackCoverage", "LookAheadCoverage")
-CHAIN_CLASSES = ("BacktrackClassDef", "LookAheadClassDef")
-
-
-def only_context(lookup, g):
-    """True when every subtable that mentions glyph g uses it as backtrack or
-    lookahead of a chaining context (format 2 or 3), never as a glyph the rule
-    substitutes or matches first; those can be extended (mirror) with the
-    alternate. Any other use returns False."""
-    for st in subtables(lookup):
-        if g not in glyphs_in(st):
-            continue
-        if type(st).__name__ != "ChainContextSubst" or st.Format not in (2, 3):
-            return False
-        if st.Format == 3:
-            if any(g in c.glyphs for c in st.InputCoverage):
-                return False
-        else:
-            if g in st.Coverage.glyphs:
-                return False
-            icd = st.InputClassDef
-            if icd is not None and icd.classDefs.get(g, 0):
-                return False
-    return True
-
-
-def mirror(font, lookup, pairs):
-    """Wherever a glyph of pairs ({glyph: alternate}) is context of lookup, make
-    the alternate context too, in the same class."""
-    order = font.getReverseGlyphMap()
-    for st in subtables(lookup):
-        if st.Format == 3:
-            for name in CHAIN_COVERAGE:
-                for cov in getattr(st, name):
-                    add = [pairs[g] for g in cov.glyphs if g in pairs and pairs[g] not in cov.glyphs]
-                    if add:
-                        cov.glyphs = sorted(cov.glyphs + add, key=order.__getitem__)
-        else:
-            for name in CHAIN_CLASSES:
-                cd = getattr(st, name)
-                if cd is None:
-                    continue
-                for g, alt in pairs.items():
-                    if cd.classDefs.get(g, 0):
-                        cd.classDefs[alt] = cd.classDefs[g]
+def unicode_maps(font):
+    return [t for t in font["cmap"].tables if t.isUnicode() and t.format != 14]
 
 
 def plan(font, tags):
-    """-> (swap {glyph: glyph}, skipped {glyph: why}, complex [lookup index],
-    contexts {lookup index: {glyph: alternate}} to extend with mirror())."""
+    """-> (swap {glyph: glyph}, skipped {glyph: why}, complex [lookup index]).
+    Teaches the lookups that read a swapped glyph about its alternate, in font."""
     gsub = font["GSUB"].table
     lookups = gsub.LookupList.Lookup
     chosen = sorted(set().union(*(lookups_of(gsub, t) for t in tags)))
-    maps = {i: simple_map(lookups[i]) for i in chosen}
-    complex_ = [i for i, m in maps.items() if m is None]
+    # rvrn runs before everything, on all text: a single substitution there is as
+    # certain as a baked one (not under FeatureVariations, where it is conditional)
+    first = [] if getattr(gsub, "FeatureVariations", None) else \
+        sorted(lookups_of(gsub, "rvrn") - set(chosen))
+    maps = {i: simple_map(lookups[i]) for i in [*first, *chosen]}
+    complex_ = [i for i in chosen if maps[i] is None]
+    steps = [(-1, i) for i in first] + [(i, i) for i in chosen]
 
-    cmap = font.getBestCmap()
-    encoded = set(cmap.values())
-    # what each always-on lookup outside the baked set reads
-    readers = {}
-    for tag in ALWAYS_ON:
-        if tag not in all_features(gsub):
-            continue
-        for i in lookups_of(gsub, tag) - set(chosen):
-            readers.setdefault(i, (tag, glyphs_read(lookups[i])))
-    for i in complex_:
-        readers[i] = ("a contextual lookup of the baked features", glyphs_read(lookups[i]))
+    def baked(g, after, before):
+        """g once the certain substitutions between two positions have run."""
+        for position, i in steps:
+            if after < position < before and maps[i] is not None:
+                g = maps[i].get(g, g)
+        return g
 
-    swap, skipped, contexts = {}, {}, {}
+    def nested(index, g):
+        single = simple_map(lookups[index])
+        return None if single is None else single.get(g, g)
+
+    order = font.getReverseGlyphMap()
+    when, used_by = runs(gsub)
+    outputs = produced(lookups)
+    for t in font["cmap"].tables:       # variation sequences name their glyph directly
+        if t.format == 14:
+            outputs.update(g for pairs in t.uvsDict.values() for _, g in pairs if g)
+    classes = font["GDEF"].table.GlyphClassDef if "GDEF" in font else None
+    marks = {g for g, c in classes.classDefs.items() if c == 3} if classes else set()
+    end = len(lookups)
+
+    def follow(old, new, after, todo, seen):
+        """Make the lookups after position `after` give the same text for the old
+        glyph as for the new one; collect the changes in todo, or raise Refused
+        with the features in the way."""
+        if (old, new, after) in seen:
+            return
+        seen.add((old, new, after))
+        for i in sorted(when):
+            for position in sorted(p for p in when[i] if p > after):
+                a, b = baked(old, after, position), baked(new, after, position)
+                if a == b:
+                    continue
+
+                def same(x, y, position=position):
+                    if baked(x, position, end) != baked(y, position, end):
+                        return False
+                    follow(x, y, position, todo, seen)
+                    return True
+
+                optional = all(OPTIONAL.fullmatch(tag) for tag in used_by[i])
+                try:
+                    found = edits(lookups[i], a, b, order=order, same=same, nested=nested,
+                                  src_arrives=a in outputs, frozen=maps.get(i) is not None,
+                                  keep_own=optional)
+                    # a rule for b would also reach the character b already stands for
+                    if found and b in coded and not optional:
+                        raise Refused
+                    todo.extend(found)
+                except Refused as e:
+                    if optional:    # it gets no entry for the alternate; no default text goes there
+                        continue
+                    raise Refused(*(e.args or sorted(used_by[i]))) from None
+
+    # a Private Use code gives a glyph no script, so it does not make it hinted
+    encoded = {g for c, g in font.getBestCmap().items() if not private_use(c)}
+    coded = set(font.getBestCmap().values())
+    swap, skipped = {}, {}
     for g in sorted(encoded):
-        cur = g
-        for i in chosen:
-            m = maps[i]
-            if m is not None and cur in m:
-                cur = m[cur]
+        cur = baked(g, -2, end)
         if cur == g or cur in encoded:
             continue
-        reading = {i: tag for i, (tag, read) in readers.items() if g in read}
-        if reading and not all(only_context(lookups[i], g) for i in reading):
-            skipped[g] = ", ".join(sorted(set(reading.values())))
+        todo = []
+        try:
+            if (g in marks) != (cur in marks):
+                raise Refused("GDEF (one of the two is a mark)")
+            follow(g, cur, -2, todo, set())
+        except Refused as e:
+            if cur not in coded:    # with a Private Use code it stays as it was, unreported
+                skipped[g] = ", ".join(e.args)
             continue
+        for edit in todo:
+            edit()
         swap[g] = cur
-        for i in reading:
-            contexts.setdefault(i, {})[g] = cur
-    return swap, skipped, complex_, contexts
+    return swap, skipped, complex_
 
 
 def main():
@@ -235,18 +244,13 @@ def main():
         if not use:
             print(f"  {short}: none of the baked features is in this font, cmap kept")
             continue
-        swap, skipped, complex_, contexts = plan(font, use)
+        swap, skipped, complex_ = plan(font, use)
         name = font["name"].getDebugName(16) or font["name"].getDebugName(1)
         cmap = font.getBestCmap()
         chars = {g: [c for c, n in cmap.items() if n == g] for g in swap}
         if not a.dry_run:
-            lookups = font["GSUB"].table.LookupList.Lookup
-            for i, pairs in contexts.items():
-                mirror(font, lookups[i], pairs)
             if swap:
-                for t in font["cmap"].tables:
-                    if not t.isUnicode() or t.format == 14:
-                        continue
+                for t in unicode_maps(font):
                     for code, g in list(t.cmap.items()):
                         if g in swap:
                             t.cmap[code] = swap[g]
@@ -259,9 +263,13 @@ def main():
         print(f"  {short}: {name!r} {len(swap)} character(s) now encode their "
               f"{'/'.join(use)} form" + (f": {shown}" if swap else ""))
         if skipped:
+            reasons = {}
             for g in sorted(skipped):
-                ch = "".join(chr(c) for c in [c for c, n in cmap.items() if n == g][:1])
-                print(f"    note: {ch or g} not re-encoded: {skipped[g]} still reads it")
+                ch = next((chr(c) for c, n in cmap.items() if n == g), g)
+                reasons.setdefault(skipped[g], []).append(ch)
+            for why, chars in reasons.items():
+                print(f"    note: {' '.join(chars)} not re-encoded: {why} would shape differently; "
+                      "the alternate stays unaligned where the autohinter cannot follow GSUB")
         if complex_:
             print(f"    note: {len(complex_)} contextual lookup(s) of the baked features "
                   f"are not touched; what they produce stays unencoded")

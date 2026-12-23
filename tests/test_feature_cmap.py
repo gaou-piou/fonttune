@@ -1,4 +1,5 @@
 """feature_cmap step: encode the alternates the baked features substitute."""
+import itertools
 import subprocess
 import sys
 from pathlib import Path
@@ -8,6 +9,7 @@ from fontTools.feaLib.builder import addOpenTypeFeaturesFromString
 from fontTools.fontBuilder import FontBuilder
 from fontTools.pens.ttGlyphPen import TTGlyphPen
 from fontTools.ttLib import TTFont
+from fontTools.ttLib.tables import otTables
 
 ROOT = Path(__file__).resolve().parent.parent
 STEP = ROOT / "fonttune" / "steps" / "feature_cmap.py"
@@ -29,22 +31,22 @@ NAMES = ["a", "a.ss01", "a.ss02", "alpha", "alpha.cv01", "alpha.cv01b", "b", "b.
 CMAP = {0x61: "a", 0x3b1: "alpha", 0x62: "b", 0x63: "c", 0x66: "f", 0x69: "i", 0x6f: "o"}
 
 
-def make(path):
+def make(path, fea=FEA, names=NAMES, cmap=CMAP):
     def box(w=500):
         p = TTGlyphPen(None)
         p.moveTo((0, 0)); p.lineTo((0, 500)); p.lineTo((w, 500)); p.lineTo((w, 0)); p.closePath()
         return p.glyph()
-    order = [".notdef"] + NAMES
+    order = [".notdef"] + names
     fb = FontBuilder(1000, isTTF=True)
     fb.setupGlyphOrder(order)
-    fb.setupCharacterMap(CMAP)
+    fb.setupCharacterMap(cmap)
     fb.setupGlyf({n: box() for n in order})
     fb.setupHorizontalMetrics({n: (600, 0) for n in order})
     fb.setupHorizontalHeader(ascent=800, descent=-200)
     fb.setupNameTable({"familyName": "T", "styleName": "Regular"})
     fb.setupOS2()
     fb.setupPost()
-    addOpenTypeFeaturesFromString(fb.font, FEA)
+    addOpenTypeFeaturesFromString(fb.font, fea)
     fb.font.save(path)
     return path
 
@@ -68,12 +70,15 @@ def test_single_and_alternate_follow_lookup_order(tmp_path):
     assert m[0x6f] == "o.ss02"
 
 
-def test_character_read_by_always_on_lookup_is_left_alone(tmp_path):
+def test_ligatures_follow_the_reencoded_character(tmp_path):
+    """f_i (ccmp) and f_f (liga) read f: they learn f.ss02, so f is encoded and both still form."""
     f = make(tmp_path / "t.ttf")
+    subprocess.run([sys.executable, "-I", str(MAKE), "--features", "ss02", f], check=True,
+                   capture_output=True)
     r = run("--features", "ss02", f)
-    m = cmap_of(f)
-    assert m[0x66] == "f"               # f_i (ccmp) and f_f (liga) read it
-    assert "not re-encoded: ccmp, liga" in r.stdout
+    assert r.returncode == 0, r.stderr
+    assert cmap_of(f)[0x66] == "f.ss02"
+    assert shape(f, "fi") == ["f_i"] and shape(f, "ff") == ["f_f"]
 
 
 def test_contextual_and_unbaked_features_are_not_touched(tmp_path):
@@ -145,3 +150,231 @@ def test_text_shapes_the_same_after_baking(tmp_path):
     assert run("--features", tags, b).returncode == 0
     for text in ("a", "αaο", "fi", "ff", "fa", "oaf", "bc", "afia", "oc", "ooc", "aoc"):
         assert shape(a, text) == shape(b, text), text
+
+
+# Every kind of lookup that can read the letter `a` before the baked ss01 gets to it,
+# plus one after it (sups), which never sees `a` and must not start to.
+FEA_READERS = """
+languagesystem DFLT dflt;
+languagesystem latn dflt;
+feature smcp { sub a by a.sc; } smcp;
+feature salt { sub a from [a.sc a.sups]; } salt;
+feature ss05 { sub a by a i; } ss05;
+feature ss06 { rsub a' c by a.sc; } ss06;
+feature ccmp { sub o a' by a.sups; sub a' d by a.sc; } ccmp;
+feature liga { sub l o g a by logo; sub a a by a_a; sub a b by a_b; } liga;
+feature calt { sub a c' by c.calt; } calt;
+feature ss01 { sub a by a.ss01; } ss01;
+feature sups { sub a by a.sups; } sups;
+"""
+READER_NAMES = ["a", "a.ss01", "a.sc", "a.sups", "a_a", "a_b", "logo", "b", "c", "c.calt", "d",
+                "g", "i", "l", "o"]
+READER_CMAP = {ord(c): c for c in "abcdgilo"}
+FEATURE_SETS = [{}, {"smcp": True}, {"salt": True}, {"salt": 2}, {"ss05": True}, {"ss06": True},
+                {"sups": True}, {"ss01": True}, {"liga": False}, {"smcp": True, "sups": True}]
+
+
+def shaper(path):
+    hb = pytest.importorskip("uharfbuzz")
+    font = hb.Font(hb.Face(hb.Blob.from_file_path(str(path))))
+    order = TTFont(path).getGlyphOrder()
+
+    def run_(text, features):
+        buf = hb.Buffer()
+        buf.add_str(text)
+        buf.guess_segment_properties()
+        hb.shape(font, buf, features)
+        return [order[i.codepoint] for i in buf.glyph_infos]
+    return run_
+
+
+def differences(before, after, alphabet, longest):
+    a, b = shaper(before), shaper(after)
+    texts = ("".join(t) for n in range(1, longest + 1) for t in itertools.product(alphabet, repeat=n))
+    return [(t, f, a(t, f), b(t, f)) for t in texts for f in FEATURE_SETS if a(t, f) != b(t, f)]
+
+
+def baked_pair(tmp_path, tags, **font):
+    """-> (reference with make_features only, the same font after feature_cmap, its run)."""
+    a, b = make(tmp_path / "a.ttf", **font), make(tmp_path / "b.ttf", **font)
+    for f in (a, b):
+        subprocess.run([sys.executable, "-I", str(MAKE), "--features", tags, f], check=True,
+                       capture_output=True)
+    r = run("--features", tags, b)
+    assert r.returncode == 0, r.stderr
+    return a, b, r
+
+
+def test_every_lookup_that_reads_the_letter_learns_the_alternate(tmp_path):
+    a, b, r = baked_pair(tmp_path, "ss01", fea=FEA_READERS, names=READER_NAMES, cmap=READER_CMAP)
+    assert cmap_of(b)[0x61] == "a.ss01", r.stdout
+    assert differences(a, b, "abcdgilo", 4)[:5] == []
+
+
+def test_letter_stays_when_a_lookup_treats_the_alternate_differently(tmp_path):
+    """liga ligates a.ss01+b but not a+b: encoding a.ss01 would create a ligature."""
+    fea = """
+    languagesystem DFLT dflt;
+    feature liga { sub a.ss01 b by a_b; } liga;
+    feature ss01 { sub a by a.ss01; } ss01;
+    """
+    a, b, r = baked_pair(tmp_path, "ss01", fea=fea, names=READER_NAMES, cmap=READER_CMAP)
+    assert cmap_of(b)[0x61] == "a"
+    assert "a not re-encoded: liga" in r.stdout
+    assert differences(a, b, "ab", 2) == []
+
+
+def class_context(path):
+    """calt as a class-based chaining context (format 2): `a` before `d` becomes a.sc."""
+    f = make(path, fea="""
+        languagesystem DFLT dflt;
+        lookup SC { sub a by a.sc; sub a.ss01 by a.sups; } SC;
+        feature calt { sub a' lookup SC d; } calt;
+        feature ss01 { sub a by a.ss01; } ss01;
+    """, names=READER_NAMES, cmap=READER_CMAP)
+    font = TTFont(f)
+    gsub = font["GSUB"].table
+    chain = next(lk for lk in gsub.LookupList.Lookup if lk.LookupType == 6)
+    old = chain.SubTable[0]
+    # as a real font has it: the nested lookup knows only `a`
+    for lk in gsub.LookupList.Lookup:
+        if lk.LookupType == 1 and lk.SubTable[0].mapping.get("a") == "a.sc":
+            del lk.SubTable[0].mapping["a.ss01"]
+    st = otTables.ChainContextSubst()
+    st.Format = 2
+    st.Coverage = otTables.Coverage()
+    st.Coverage.glyphs = ["a"]
+    st.BacktrackClassDef, st.InputClassDef, st.LookAheadClassDef = (otTables.ClassDef() for _ in range(3))
+    st.BacktrackClassDef.classDefs = {}
+    st.InputClassDef.classDefs = {"a": 1}
+    st.LookAheadClassDef.classDefs = {"d": 1}
+    rule = otTables.ChainSubClassRule()
+    rule.Backtrack, rule.Input, rule.LookAhead = [], [], [1]
+    rule.BacktrackGlyphCount, rule.InputGlyphCount, rule.LookAheadGlyphCount = 0, 1, 1
+    rule.SubstLookupRecord, rule.SubstCount = old.SubstLookupRecord, len(old.SubstLookupRecord)
+    rules = otTables.ChainSubClassSet()
+    rules.ChainSubClassRule, rules.ChainSubClassRuleCount = [rule], 1
+    st.ChainSubClassSet, st.ChainSubClassSetCount = [None, rules], 2
+    chain.SubTable = [st]
+    font.save(f)
+    return f
+
+
+def test_class_based_context_learns_the_alternate(tmp_path):
+    a, b = class_context(tmp_path / "a.ttf"), class_context(tmp_path / "b.ttf")
+    for f in (a, b):
+        subprocess.run([sys.executable, "-I", str(MAKE), "--features", "ss01", f], check=True,
+                       capture_output=True)
+    assert shaper(a)("ad", {}) == ["a.sc", "d"]
+    r = run("--features", "ss01", b)
+    assert cmap_of(b)[0x61] == "a.ss01", r.stdout + r.stderr
+    assert differences(a, b, "ad", 3)[:5] == []
+
+
+# As real fonts are built (Akt ligatures, SF Pro digits): the designer already wrote rules
+# for the alternate, next to the ones for the letter.
+FEA_PARALLEL = """
+languagesystem DFLT dflt;
+languagesystem latn dflt;
+feature liga { sub a b by a_b; sub a.ss01 b by a_b.ss01; } liga;
+feature calt {
+    sub [a] c' by c.calt;
+    sub [a.ss01] c' by c.calt;
+} calt;
+feature ss01 { sub a by a.ss01; sub a_b by a_b.ss01; } ss01;
+"""
+
+
+def test_the_fonts_own_rules_for_the_alternate_do_not_block_it(tmp_path):
+    names = READER_NAMES + ["a_b.ss01"]
+    a, b, r = baked_pair(tmp_path, "ss01", fea=FEA_PARALLEL, names=names, cmap=READER_CMAP)
+    assert cmap_of(b)[0x61] == "a.ss01", r.stdout
+    assert differences(a, b, "abc", 3)[:5] == []
+
+
+def test_alternate_stays_when_its_own_rule_ends_somewhere_else(tmp_path):
+    """a+b ligates to a_b, a.ss01+b to another glyph that nothing turns a_b into."""
+    fea = """
+    languagesystem DFLT dflt;
+    feature liga { sub a b by a_b; sub a.ss01 b by a_a; } liga;
+    feature ss01 { sub a by a.ss01; } ss01;
+    """
+    a, b, r = baked_pair(tmp_path, "ss01", fea=fea, names=READER_NAMES, cmap=READER_CMAP)
+    assert cmap_of(b)[0x61] == "a", r.stdout
+    assert differences(a, b, "ab", 2) == []
+
+
+def test_fonts_with_hundreds_of_lookups(tmp_path):
+    """Google Sans has 800: lookups that touch neither glyph must not pile up on the stack."""
+    others = "".join(f"feature ss{n:02} {{ lookup L{n} {{ sub b by c; }} L{n}; }} ss{n:02};\n"
+                     for n in range(2, 20))
+    many = "".join(f"lookup M{n} {{ sub b by c; }} M{n};\n" for n in range(600))
+    calls = "".join(f"feature locl {{ lookup M{n}; }} locl;\n" for n in range(600))
+    fea = f"""
+    languagesystem DFLT dflt;
+    {others}{many}{calls}
+    feature ss01 {{ sub a by a.ss01; }} ss01;
+    """
+    f = make(tmp_path / "t.ttf", fea=fea, names=READER_NAMES, cmap=READER_CMAP)
+    r = run("--features", "ss01", f)
+    assert r.returncode == 0, r.stderr[-500:]
+    assert cmap_of(f)[0x61] == "a.ss01"
+
+
+def test_aalt_never_keeps_a_letter_unencoded(tmp_path):
+    """aalt is the glyph picker, applied to no text: it may not block the letter."""
+    fea = """
+    languagesystem DFLT dflt;
+    feature aalt { sub a from [a.sc a.sups]; sub a.ss01 from [c d]; } aalt;
+    feature ss01 { sub a by a.ss01; } ss01;
+    """
+    _, b, r = baked_pair(tmp_path, "ss01", fea=fea, names=READER_NAMES, cmap=READER_CMAP)
+    assert cmap_of(b)[0x61] == "a.ss01", r.stdout
+
+
+def test_a_substitution_every_shaper_runs_first_is_part_of_the_letter(tmp_path):
+    """rvrn (first stage, always on) already gives a.ss01: a later rule for `a` never saw
+    an `a`, so it must not start matching the alternate (Geologica Italic's ordinals)."""
+    fea = """
+    languagesystem DFLT dflt;
+    feature smcp { sub o a' by a.sc; } smcp;
+    feature rvrn { sub a by a.ss01; } rvrn;
+    feature ss01 { sub a by a.ss01; } ss01;
+    """
+    a, b, r = baked_pair(tmp_path, "ss01", fea=fea, names=READER_NAMES, cmap=READER_CMAP)
+    assert cmap_of(b)[0x61] == "a.ss01", r.stdout
+    assert differences(a, b, "ao", 3)[:5] == []
+
+
+def test_an_optional_feature_keeps_its_own_rule_for_the_alternate(tmp_path):
+    """Syne: tnum has its own tabular form of the lining digit the baked feature picks."""
+    fea = """
+    languagesystem DFLT dflt;
+    feature tnum { sub a by a.sc; sub a.ss01 by a.sups; } tnum;
+    feature ss01 { sub a by a.ss01; } ss01;
+    """
+    a, b, r = baked_pair(tmp_path, "ss01", fea=fea, names=READER_NAMES, cmap=READER_CMAP)
+    assert cmap_of(b)[0x61] == "a.ss01", r.stdout
+    assert shaper(b)("a", {"tnum": True}) == ["a.sups"]
+    assert shaper(b)("a", {}) == shaper(a)("a", {}) == ["a.ss01"]
+
+
+def test_a_private_use_code_does_not_count_as_encoded(tmp_path):
+    """Inter gives its alternates Private Use codes; the autohinter knows no script for them."""
+    _, b, r = baked_pair(tmp_path, "ss01", fea="feature ss01 { sub a by a.ss01; } ss01;",
+                         names=READER_NAMES, cmap={**READER_CMAP, 0xE000: "a.ss01"})
+    m = cmap_of(b)
+    assert m[0x61] == "a.ss01" and m[0xE000] == "a.ss01", r.stdout
+
+
+def test_a_glyph_with_its_own_code_gets_no_new_rules(tmp_path):
+    """Teaching liga about a.ss01 would also ligate the Private Use character that shows it."""
+    fea = """
+    languagesystem DFLT dflt;
+    feature liga { sub a b by a_b; } liga;
+    feature ss01 { sub a by a.ss01; } ss01;
+    """
+    a, b, r = baked_pair(tmp_path, "ss01", fea=fea, names=READER_NAMES,
+                         cmap={**READER_CMAP, 0xE000: "a.ss01"})
+    assert cmap_of(b)[0x61] == "a", r.stdout
+    assert differences(a, b, "a\ue000b", 2) == []
