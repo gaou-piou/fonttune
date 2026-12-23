@@ -25,19 +25,26 @@ Roboto Flex statics: ink -0.4%, the flag alone was the rest of the pixel change.
 
 `feature_cmap` runs whenever `features` bakes something (`--no-feature-cmap`,
 `FONTTUNE_FEATURE_CMAP=false` turn it off). A feature baked into `calt` makes every renderer draw
-the alternate, but the alternate glyph (alpha.ss01) is reached only through GSUB, and FreeType's
-autohinter (like ttfautohint) finds a glyph's script through the cmap: an unencoded glyph is not
-snapped to the blue zones at all. Akt at 14.67 ppem: x-height 8.0 px for omicron, 7.2-7.4 px for
-alpha.ss01 / iota.ss02 / pi.ss02 / tau.ss02 / kappa.cv07 (every size from 8 to 24 ppem, hintslight
-and hintmedium). The step follows each encoded character through the single (type 1) and
-alternate (type 3) substitutions of the baked tags, in lookup order, and points the cmap at the
-glyph it ends on: the text shapes to the same glyphs, now hinted like any letter (0 of 98 sizes
-unequal afterwards). It runs before even_spacing/hint, so kerning classes and ttfautohint see the
-alternates too. Left alone, with the reason printed: contextual lookups, glyphs that are already
-encoded, and a character that a ccmp/locl/liga/rlig/clig/calt/rvrn lookup outside the baked set
-still reads (`f` when `fi` is a ligature). `--feature-skip` applies to it as to `features`.
-Features that stay optional (CSS, fontfeatures) cannot be fixed this way: their alternates are
-still unhinted when switched on.
+the alternate, but the alternate glyph (a.alt, alpha.ss01) is reached only through GSUB, and the
+autohinter finds a glyph's script through the cmap: an unencoded glyph is not snapped to the blue
+zones. FreeType 2.15 built with HarfBuzz follows GSUB for some of them; Chromium's and Electron's
+FreeType does not (Google Sans with ss08 baked, at 16 px: every `a` 1 px shorter than `r` and `n`
+in Chrome, right in GTK). So a measurement with the system FreeType does not show it. The step
+follows each encoded character through the single (type 1) and alternate (type 3) substitutions of
+the baked tags (and rvrn, which always runs), in lookup order, and points the cmap at the glyph it
+ends on. It runs before even_spacing/hint, so kerning classes and ttfautohint see the alternates
+too. A Private Use code (Inter's alternates) does not count as encoded.
+
+Other lookups that read the character (a ligature such as fi or the hidden logo ligatures of
+Google Sans, smcp, tnum, a calt context) only ever see the alternate afterwards, so they are
+taught to treat it as they treated the old glyph (`steps/gsub_alike.py`): text shaped with the
+default features comes out as before, optional features get the missing entries and keep the
+rules the font already has for the alternate (Syne's tnum gives tabular figures again instead of
+being undone by the baked ss04). Turning calt off no longer brings the old form back. Left alone,
+with the reason printed: contextual substitutions of the baked tags, and a character that a
+feature of ordinary text cannot treat the same way in both forms. `--feature-skip` applies to it
+as to `features`. Features that stay optional (CSS, fontfeatures) cannot be fixed this way: their
+alternates are still unhinted when switched on.
 
 `alts` (`--alts`, on in the `clean` profile) is for fonts that draw alternate letters
 but reach them only through `aalt` (Google Sans: single-storey a, J with a bar,
