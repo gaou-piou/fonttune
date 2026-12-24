@@ -25,6 +25,12 @@ the autohinter now sees an ordinary letter.
 Only features that are on for ALL text are worth this: it is the same decision
 as baking them, so it follows the `features` step and takes the same tags.
 
+CFF fonts
+---------
+The autohinter works from the cmap; the CFF hinter reads the stem hints stored in
+each glyph. There the alternates whose hints miss the letter's height are also
+re-hinted with fontforge (cff_hints.py).
+
 Lookups that read the character
 -------------------------------
 Another lookup may read the character's old glyph: a ligature (fi, or the
@@ -65,6 +71,7 @@ from pathlib import Path
 from fontTools.ttLib import TTFont
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import cff_hints  # noqa: E402
 from gsub_alike import Refused, called_by, edits, produced, subtables  # noqa: E402
 from make_features import SkipRule, all_features, identity, lookups_of  # noqa: E402
 
@@ -248,12 +255,14 @@ def main():
         name = font["name"].getDebugName(16) or font["name"].getDebugName(1)
         cmap = font.getBestCmap()
         chars = {g: [c for c, n in cmap.items() if n == g] for g in swap}
+        hinted, kept = [], {}
         if not a.dry_run:
             if swap:
                 for t in unicode_maps(font):
                     for code, g in list(t.cmap.items()):
                         if g in swap:
                             t.cmap[code] = swap[g]
+                hinted, kept = cff_hints.fix(path, font, sorted(set(swap.values())))
             if swap or a.outdir:
                 out = os.path.join(a.outdir, short) if a.outdir else path
                 if a.outdir:
@@ -262,6 +271,11 @@ def main():
         shown = " ".join(chr(c) for g in sorted(swap) for c in chars[g][:1])
         print(f"  {short}: {name!r} {len(swap)} character(s) now encode their "
               f"{'/'.join(use)} form" + (f": {shown}" if swap else ""))
+        if hinted:
+            print(f"    re-hinted: {' '.join(hinted)} (their CFF hints missed the letter's height)")
+        for why in sorted(set(kept.values())):
+            names = " ".join(g for g in kept if kept[g] == why)
+            print(f"    note: {names} keep(s) CFF hints that miss the letter's height: {why}")
         if skipped:
             reasons = {}
             for g in sorted(skipped):

@@ -1,5 +1,7 @@
 """feature_cmap step: encode the alternates the baked features substitute."""
 import itertools
+import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -7,6 +9,8 @@ from pathlib import Path
 import pytest
 from fontTools.feaLib.builder import addOpenTypeFeaturesFromString
 from fontTools.fontBuilder import FontBuilder
+from fontTools.pens.recordingPen import RecordingPen
+from fontTools.pens.t2CharStringPen import T2CharStringPen
 from fontTools.pens.ttGlyphPen import TTGlyphPen
 from fontTools.ttLib import TTFont
 from fontTools.ttLib.tables import otTables
@@ -378,3 +382,187 @@ def test_a_glyph_with_its_own_code_gets_no_new_rules(tmp_path):
                          cmap={**READER_CMAP, 0xE000: "a.ss01"})
     assert cmap_of(b)[0x61] == "a", r.stdout
     assert differences(a, b, "a\ue000b", 2) == []
+
+
+# CFF fonts: hints live in each glyph, so encoding an alternate does not align it.
+# A ring from the baseline overshoot to the x-height overshoot, like Manrope's o.
+STEMS_OK = [-30, 165, 810, 165, "hstem"]       # stems -30..135 and 945..1110
+STEMS_OFF = [-30, 165, 975, 139, "hstem"]      # Manrope 5.000 a.ss01: the top stem starts at the top
+BLUES = [-30, 0, 1080, 1110]
+
+
+def ring(pen, k=0.5523):
+    def oval(x0, y0, x1, y1, ccw):
+        cx, cy, rx, ry = (x0 + x1) / 2, (y0 + y1) / 2, (x1 - x0) / 2, (y1 - y0) / 2
+        s = 1 if ccw else -1
+        pen.moveTo((cx, cy - ry))
+        pen.curveTo((cx + s * k * rx, cy - ry), (cx + s * rx, cy - k * ry), (cx + s * rx, cy))
+        pen.curveTo((cx + s * rx, cy + k * ry), (cx + s * k * rx, cy + ry), (cx, cy + ry))
+        pen.curveTo((cx - s * k * rx, cy + ry), (cx - s * rx, cy + k * ry), (cx - s * rx, cy))
+        pen.curveTo((cx - s * rx, cy - k * ry), (cx - s * k * rx, cy - ry), (cx, cy - ry))
+        pen.closePath()
+    oval(60, -30, 940, 1110, True)
+    oval(220, 135, 780, 945, False)
+
+
+def slab(pen):
+    """Flat from the baseline to the x-height."""
+    pen.moveTo((100, 0)); pen.lineTo((900, 0)); pen.lineTo((900, 1080)); pen.lineTo((100, 1080))
+    pen.closePath()
+
+
+def tall(pen):
+    """An ascender: flat from the baseline to 1440."""
+    pen.moveTo((100, 0)); pen.lineTo((900, 0)); pen.lineTo((900, 1440)); pen.lineTo((100, 1440))
+    pen.closePath()
+
+
+def make_cff(path, draw=ring, hints=STEMS_OFF, ascenders=""):
+    """ascenders: letters that, like those of many fonts, have no stem edge at their top."""
+    def glyph(draw, hints):
+        pen = T2CharStringPen(1000, None)
+        draw(pen)
+        cs = pen.getCharString()
+        cs.program[1:1] = hints                  # after the width
+        return cs
+    order = [".notdef", "a", "a.ss01", "o", *ascenders]
+    fb = FontBuilder(2000, isTTF=False)
+    fb.setupGlyphOrder(order)
+    fb.setupCharacterMap({0x61: "a", 0x6f: "o", **{ord(c): c for c in ascenders}})
+    fb.setupCFF("T", {}, {".notdef": glyph(slab, []), "a": glyph(slab, []),
+                          "a.ss01": glyph(draw, hints), "o": glyph(ring, STEMS_OK),
+                          **{c: glyph(tall, [0, 165, "hstem"]) for c in ascenders}},
+                {"BlueValues": BLUES + ([1440, 1470] if ascenders else []), "BlueScale": 0.03796,
+                 "BlueShift": 7, "BlueFuzz": 0})
+    fb.setupHorizontalMetrics({n: (1000, 0) for n in order})
+    fb.setupHorizontalHeader(ascent=1600, descent=-400)
+    fb.setupNameTable({"familyName": "T", "styleName": "Regular"})
+    fb.setupOS2()
+    fb.setupPost()
+    addOpenTypeFeaturesFromString(fb.font, "feature ss01 { sub a by a.ss01; } ss01;")
+    fb.font.save(path)
+    return path
+
+
+def charstring(path, glyph="a.ss01"):
+    font = TTFont(path)
+    cs = font["CFF "].cff[0].CharStrings[glyph]
+    pen = RecordingPen()
+    cs.draw(pen)
+    return cs.program, pen.value, cs.width
+
+
+def height(path, char, ppem):
+    """Top of the rendered letter above the baseline, in pixels."""
+    import freetype
+    face = freetype.Face(str(path))
+    face.set_char_size(ppem * 64, 0, 72, 72)
+    face.load_char(char, freetype.FT_LOAD_RENDER | freetype.FT_LOAD_TARGET_LIGHT)
+    bitmap = face.glyph.bitmap
+    return face.glyph.bitmap_top - 1 + max(bitmap.buffer[:bitmap.width]) / 255
+
+
+needs_fontforge = pytest.mark.skipif(not shutil.which("fontforge"), reason="needs fontforge")
+
+
+@needs_fontforge
+def test_cff_alternate_is_as_tall_as_its_neighbours(tmp_path):
+    pytest.importorskip("freetype")
+    f = make_cff(tmp_path / "t.otf")
+    _, outline, width = charstring(f)
+    r = run("--features", "ss01", f)
+    assert r.returncode == 0, r.stderr
+    assert cmap_of(f)[0x61] == "a.ss01" and "re-hinted: a.ss01" in r.stdout, r.stdout
+    assert charstring(f)[1:] == (outline, width)                     # only the hints change
+    off = {p: (height(f, "a", p), height(f, "o", p)) for p in range(11, 25)
+           if abs(height(f, "a", p) - height(f, "o", p)) > 0.1}
+    assert not off, off
+
+
+@needs_fontforge
+@pytest.mark.parametrize("draw, hints", [(ring, STEMS_OK), (slab, [0, -21, 1101, -20, "hstem"])],
+                         ids=["stems", "ghost-edges"])
+def test_cff_alternate_with_good_hints_keeps_them(tmp_path, draw, hints):
+    f = make_cff(tmp_path / "t.otf", draw, hints)
+    before = charstring(f)
+    r = run("--features", "ss01", f)
+    assert r.returncode == 0 and "re-hinted" not in r.stdout, r.stdout + r.stderr
+    assert charstring(f) == before and cmap_of(f)[0x61] == "a.ss01"
+
+
+@pytest.mark.parametrize("fontforge", [None, "#!/bin/sh\nexit 3\n"], ids=["missing", "failing"])
+def test_cff_without_a_working_fontforge_says_so_and_still_encodes(tmp_path, fontforge):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    if fontforge:
+        (bin_dir / "fontforge").write_text(fontforge)
+        (bin_dir / "fontforge").chmod(0o755)
+    f = make_cff(tmp_path / "t.otf")
+    before = charstring(f)
+    r = subprocess.run([sys.executable, "-I", str(STEP), "--features", "ss01", str(f)],
+                       capture_output=True, text=True, env={**os.environ, "PATH": str(bin_dir)})
+    assert r.returncode == 0, r.stderr
+    assert "a.ss01 keep" in r.stdout and "fontforge" in r.stdout, r.stdout
+    assert charstring(f) == before and cmap_of(f)[0x61] == "a.ss01"
+
+
+@needs_fontforge
+def test_cff_zone_the_fonts_own_letters_do_not_use_is_not_a_miss(tmp_path):
+    """Source Serif Pro italic: b h l have no edge at their top, so an alternate without one is
+    hinted like them; re-hinting it alone made it up to 1.65 px taller."""
+    f = make_cff(tmp_path / "t.otf", tall, [0, 165, "hstem"], ascenders="bdh")
+    before = charstring(f)
+    r = run("--features", "ss01", f)
+    assert r.returncode == 0 and "re-hinted" not in r.stdout, r.stdout + r.stderr
+    assert charstring(f) == before and cmap_of(f)[0x61] == "a.ss01"
+
+
+@needs_fontforge
+def test_cff_stems_that_already_reach_a_zone_are_kept(tmp_path):
+    # the designer's bottom stem, -30..100, is not the one fontforge would pick (-30..135)
+    f = make_cff(tmp_path / "t.otf", hints=[-30, 130, 1010, 139, "hstem"])
+    r = run("--features", "ss01", f)
+    assert r.returncode == 0 and "re-hinted: a.ss01" in r.stdout, r.stdout + r.stderr
+    program = charstring(f)[0]
+    numbers = list(itertools.takewhile(lambda t: not isinstance(t, str), program))
+    assert numbers[1:3] == [-30, 130], program
+
+
+def bar(pen):
+    """The ring and a bar with a straight side written as a curve (Source Serif .bgr forms)."""
+    ring(pen)
+    pen.moveTo((300, 450)); pen.lineTo((700, 450))
+    pen.curveTo((700, 500), (700, 550), (700, 600))
+    pen.lineTo((300, 600))
+    pen.closePath()
+
+
+@needs_fontforge
+def test_cff_straight_curve_is_not_an_outline_change(tmp_path):
+    f = make_cff(tmp_path / "t.otf", bar)
+    outline = charstring(f)[1]
+    r = run("--features", "ss01", f)
+    assert r.returncode == 0 and "re-hinted: a.ss01" in r.stdout, r.stdout + r.stderr
+    assert [pts[-1:] for _, pts in charstring(f)[1]] == [pts[-1:] for _, pts in outline]
+
+
+def test_cff_cid_keyed_fonts_are_left_alone_and_say_why(tmp_path):
+    sys.path.insert(0, str(STEP.parent))
+    import cff_hints
+    f = make_cff(tmp_path / "t.otf")
+    font = TTFont(f)
+    assert "a.ss01" in font["CFF "].cff[0].CharStrings      # loaded before ROS renames them
+    font["CFF "].cff[0].ROS = ("Adobe", "Identity", 0)
+    assert cff_hints.fix(f, font, ["a.ss01"]) == ([], {"a.ss01": "CID-keyed fonts are not re-hinted"})
+
+
+def test_cff_seac_alternate_does_not_stop_the_step(tmp_path):
+    f = make_cff(tmp_path / "t.otf")
+    font = TTFont(f, recalcBBoxes=False)
+    cs = font["CFF "].cff[0].CharStrings["a.ss01"]
+    cs.decompile()
+    cs.program[:] = [1000, 0, 0, 34, 194, "endchar"]
+    font.save(f)
+    r = run("--features", "ss01", f)
+    assert r.returncode == 0, r.stderr
+    assert cmap_of(f)[0x61] == "a.ss01"
