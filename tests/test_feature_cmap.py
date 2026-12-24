@@ -517,15 +517,53 @@ def test_cff_zone_the_fonts_own_letters_do_not_use_is_not_a_miss(tmp_path):
     assert charstring(f) == before and cmap_of(f)[0x61] == "a.ss01"
 
 
-@needs_fontforge
-def test_cff_stems_that_already_reach_a_zone_are_kept(tmp_path):
-    # the designer's bottom stem, -30..100, is not the one fontforge would pick (-30..135)
-    f = make_cff(tmp_path / "t.otf", hints=[-30, 130, 1010, 139, "hstem"])
+def foot(pen):
+    """The ring and a foot from -30 to 100: two real stems start at the baseline."""
+    ring(pen)
+    pen.moveTo((950, -30)); pen.lineTo((1200, -30)); pen.lineTo((1200, 100)); pen.lineTo((950, 100))
+    pen.closePath()
+
+
+def stem_tops(draw, tmp_path):
+    """Top edges of a.ss01 after re-hinting an a.ss01 whose designer hinted -30..100 at the bottom."""
+    sys.path.insert(0, str(STEP.parent))
+    import cff_hints
+    f = make_cff(tmp_path / "t.otf", draw, [-30, 130, 1010, 139, "hstem"])
     r = run("--features", "ss01", f)
     assert r.returncode == 0 and "re-hinted: a.ss01" in r.stdout, r.stdout + r.stderr
-    program = charstring(f)[0]
-    numbers = list(itertools.takewhile(lambda t: not isinstance(t, str), program))
-    assert numbers[1:3] == [-30, 130], program
+    return cff_hints.edges(charstring(f)[0])[1]
+
+
+@needs_fontforge
+def test_cff_designers_stem_that_reaches_a_zone_is_kept(tmp_path):
+    tops = stem_tops(foot, tmp_path)
+    assert 100 in tops and 135 not in tops, tops       # fontforge alone would add -30..135
+
+
+@needs_fontforge
+def test_cff_designers_stem_that_is_not_drawn_is_dropped(tmp_path):
+    """Manrope 5.000 a.ss01 says its bottom bowl ends at 135; it ends at 107, like d and b."""
+    tops = stem_tops(ring, tmp_path)          # the ring has nothing at 100
+    assert 135 in tops and 100 not in tops, tops
+
+
+def stemmed(pen):
+    """The ring and a stem standing flat on 0, like the right side of Manrope's a."""
+    ring(pen)
+    pen.moveTo((950, 0)); pen.lineTo((1200, 0)); pen.lineTo((1200, 1080)); pen.lineTo((950, 1080))
+    pen.closePath()
+
+
+@needs_fontforge
+def test_cff_designers_ghost_edge_does_not_push_out_the_bowls_stem(tmp_path):
+    sys.path.insert(0, str(STEP.parent))
+    import cff_hints
+    # -30..100 is not drawn; the ghost edge at 0 is, and it overlaps the bowl's -30..135
+    f = make_cff(tmp_path / "t.otf", stemmed, [-30, 130, -79, -21, 1110, 139, "hstem"])
+    r = run("--features", "ss01", f)
+    assert r.returncode == 0 and "re-hinted: a.ss01" in r.stdout, r.stdout + r.stderr
+    bottom, top = cff_hints.edges(charstring(f)[0])
+    assert -30 in bottom and 135 in top, (bottom, top)
 
 
 def bar(pen):

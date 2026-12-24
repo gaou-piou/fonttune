@@ -10,8 +10,9 @@ fix() re-hints, with fontforge, the alternates whose outline ends in an
 alignment zone that no stem edge is in, unless most of the font's own letters
 leave that zone without one too (then the alternate is hinted like them).
 Outlines and widths are not touched, a glyph that reaches its zones keeps the
-designer's hints, and a re-hinted one keeps the designer's stems that have an
-edge in a zone. CID-keyed fonts and CFF2 are left as they are.
+designer's hints, and a re-hinted one keeps the designer's stems that are drawn
+(both edges are on the outline) and have an edge in a zone. CID-keyed fonts and
+CFF2 are left as they are.
 """
 import shutil
 import string
@@ -25,8 +26,10 @@ from fontTools.pens.recordingPen import RecordingPen
 from fontTools.ttLib import TTFont
 
 # run by fontforge itself; arguments: input, output, glyph names. The designer's
-# stems with an edge in a matching zone stay; autoHint only adds the stems that
-# do not overlap them.
+# stems with an edge in a matching zone stay, if the outline has both edges;
+# autoHint only adds the stems that do not overlap them. Ghost hints (size -20 or
+# -21, a single edge) are autoHint's to place: a kept one would push out the stem
+# that overlaps it.
 SCRIPT = """\
 import fontforge, sys
 font = fontforge.open(sys.argv[1])
@@ -47,10 +50,16 @@ def span(stem):
 def overlap(a, b):
     return span(a)[0] < span(b)[1] and span(b)[0] < span(a)[1]
 
+def drawn(stem, heights):
+    return stem[1] not in (-20, -21) and all(any(abs(edge - y) <= 1 for y in heights)
+                                             for edge in span(stem))
+
 for name in sys.argv[3:]:
     if name in font:
         glyph = font[name]
-        own = [s for s in glyph.hhints if inside(span(s)[0], bottoms) or inside(span(s)[1], tops)]
+        heights = [p.y for contour in glyph.foreground for p in contour if p.on_curve]
+        own = [s for s in glyph.hhints if drawn(s, heights)
+               and (inside(span(s)[0], bottoms) or inside(span(s)[1], tops))]
         glyph.autoHint()
         glyph.hhints = tuple(sorted(own + [new for new in glyph.hhints
                                            if not any(overlap(new, old) for old in own)]))
