@@ -235,10 +235,11 @@ def advice(cfg, hs=None, has_trak=True, state=None):
         add("system", "darken report: its FREETYPE_PROPERTIES line goes in "
                       "~/.config/environment.d/*.conf (log in again)"
                       + ("" if hs in ("slight", "") else
-                         f"; it acts only under hintslight, the desktop uses '{hs}'")
+                         f"; the desktop uses '{hs}': it changes TrueType fonts only under "
+                         "hintslight, CFF fonts under every hint style")
                       + ("; with nohint these families are unhinted, so the curve does not "
-                         "reach them (it still darkens every other font)" if cfg.get("nohint")
-                         else ""))
+                         "reach the TrueType ones (CFF ones are still darkened); nohint changes "
+                         "nothing for other fonts" if cfg.get("nohint") else ""))
     add("system", "after installing: fc-cache -f, then restart the apps (and log out for GTK)")
     return out
 

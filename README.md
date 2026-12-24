@@ -67,7 +67,8 @@ from the unhinted design / extra ink), hintslight against hintnone: SF Pro 0.133
 against 0.040 / 0%, Inter 0.102 against 0.039, Iosevka 0.135 against 0.035. The rule wins
 over the hint style a program asks cairo for (GTK4's built-in hintslight: identical
 bitmaps to hintnone once it is on); Chromium and Firefox read it too. It excludes `hint`,
-and stem darkening no longer reaches those families. It is the `nohint` answer of the `hint`
+and stem darkening no longer reaches those families if they are TrueType (CFF ones are
+still darkened). It is the `nohint` answer of the `hint`
 question (a question of its own for variable fonts, where hint is not asked) and shows the
 Regular's x-height change at the interface size under hintslight.
 
@@ -119,9 +120,10 @@ GNOME interface size) and nothing from `--zero-at` (default twice that, the
 HiDPI screen) up. FreeType's stock curve adds about 9% at 16 px. The gain
 moves in steps of about 1% (FreeType rounds the amount to 1/64 px), so the
 closest step wins. It shows the gain at a few sizes for every font given and
-any dotted letter (`i`, `ä`, `ΐ`) whose dot merges into the body. It only
-affects text drawn with hintslight (cairo/GTK3, GTK4 with hinting on), and
-every autofitted or CFF font on the system gets the same curve. Nothing is
+any dotted letter (`i`, `ä`, `ΐ`) whose dot merges into the body. It reaches
+TrueType fonts only under hintslight (cairo/GTK3, GTK4 with hinting on) and
+CFF fonts under every hint style; Chromium applies neither. Every autofitted
+or CFF font on the system gets the same curve. Nothing is
 written: put the line in `~/.config/environment.d/` yourself. The
 measurements use the system FreeType (`fonttune/ftrender.py`); freetype-py
 wheels bundle an older one.

@@ -47,7 +47,8 @@ def render(fams, name="fonttune", style="medium"):
      them. Overrides the desktop's hint style for them, GTK4's built-in
      hintslight included (cairo takes the font's hintstyle). Chromium and
      Firefox read it too, and keep fractional advances. Stem darkening
-     (FREETYPE_PROPERTIES) does not reach them: it belongs to the autofitter."""
+     (FREETYPE_PROPERTIES) does not reach TrueType families (the autofitter is
+     off); CFF ones are still darkened."""
     else:
         tests = "\n".join(
             f'    <test qual="all" name="prgname" compare="not_eq"><string>{p}</string></test>'
