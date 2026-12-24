@@ -1,10 +1,9 @@
 """Size-aware stem darkening: a FREETYPE_PROPERTIES curve fitted to one font.
 
-FreeType's stem darkening (autofitter and CFF drivers; it only acts under
-hinting=slight, i.e. FT_LOAD_TARGET_LIGHT) emboldens a glyph by an amount
-read off a curve of four points x1,y1 .. x4,y4: x is the font's standard stem
-width in 1/1000 px at the current size, y the darkening in 1/1000 px. Below
-x1 the amount stays y1, above x4 it is 0. The stock curve
+FreeType's stem darkening (autofitter and CFF drivers) emboldens a glyph by an
+amount read off a curve of four points x1,y1 .. x4,y4: x is the font's
+standard stem width in 1/1000 px at the current size, y the darkening in
+1/1000 px. Below x1 the amount stays y1, above x4 it is 0. The stock curve
 (500,400,1000,275,1667,275,2333,0) adds about 9% ink to a regular UI font at
 16 px: more than the stem gain it is meant for, and it is all-or-nothing per
 monitor because the property is global.
@@ -16,9 +15,11 @@ This fits the curve to one font instead:
     reaches 0 at the stem at --zero-at (HiDPI: nothing changes there),
   * y0 is searched until the text gains --ink percent of ink at --ppem.
 
-It prints the FREETYPE_PROPERTIES line; it never writes a file. Only fonts
-drawn under hintslight are affected (GTK4 with hinting none, and Chromium,
-are not), and every autofitted/CFF font on the system gets the same curve.
+It prints the FREETYPE_PROPERTIES line; it never writes a file. The curve
+reaches TrueType fonts only under hintslight (FT_LOAD_TARGET_LIGHT, the
+autofitter; not GTK4 with hinting none) and CFF fonts under every hint style.
+Chromium applies neither. Every autofitted/CFF font on the system gets the
+same curve.
 """
 import argparse
 import math
@@ -180,8 +181,9 @@ def main(argv=None):
     for f, gains, lost in report(a.fonts, curve, sizes):
         print(f"{os.path.basename(f)[:40]:40}\n            " + "".join(f"{g * 100:>7.1f}%" for g in gains)
               + "   " + ("".join(lost) or "none"))
-    print("\nonly hintslight text is affected, every autofitted/CFF font gets this curve. "
-          "Put this in ~/.config/environment.d/*.conf and log in again:\n")
+    print("\nTrueType fonts change only under hintslight, CFF fonts under every hint style; "
+          "every autofitted/CFF font gets this curve. Put this in ~/.config/environment.d/*.conf "
+          "and log in again:\n")
     print(f"FREETYPE_PROPERTIES={props(curve)}")
     return 0
 

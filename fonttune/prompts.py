@@ -129,8 +129,8 @@ def _nohint_text(measured):
         "conf.avail/81-<package>-nohint.conf (`fonttune hintconf --style none`), which sets "
         "hintnone for these families only, off until you link it into /etc/fonts/conf.d/. "
         "It wins over GTK4's built-in hintslight; Chromium and Firefox read it too. Stem "
-        "darkening (darken) no longer reaches these families, and hint (ttfautohint) is "
-        "pointless with it.")
+        "darkening (darken) no longer reaches TrueType families (CFF ones are still "
+        "darkened), and hint (ttfautohint) is pointless with it.")
 
 
 def ask_config(cfg, facts, skip=()):
@@ -422,12 +422,13 @@ def ask_reports(cfg, facts, ask, skipped):
             f"report: nothing is changed."), bool(cfg["xheight"]))
     if ask("darken"):
         if hs not in ("slight", ""):
-            print(f"  note: the desktop uses hint style '{hs}': stem darkening acts only under "
-                  "hintslight, so the curve would change nothing until you switch to it.")
+            print(f"  note: the desktop uses hint style '{hs}': stem darkening reaches TrueType "
+                  "fonts only under hintslight and CFF fonts under every hint style, so until "
+                  "you switch to it the curve changes only CFF text.")
         if cfg.get("nohint"):
             print("  note: nohint is on: with its snippet enabled these families are unhinted "
-                  "and the curve does not reach them; the report still measures the "
-                  "Regular as hintslight draws it, for every other font.")
+                  "and the curve does not reach the TrueType ones (CFF ones are still "
+                  "darkened); the report measures the Regular as hintslight draws it.")
         cur = str(cfg["darken"] or "")
         opts = [("", "no"),
                 ("2.5", "+2.5% ink at the interface size: a light lift that keeps the design's "
@@ -438,7 +439,8 @@ def ask_reports(cfg, facts, ask, skipped):
             opts.insert(3, (cur, f"+{cur}% (the current setting)"))
         d = choice("darken", (
             "Fit a stem-darkening curve to the Regular and print the setting for it?"
-            "\n\nUnder hintslight FreeType can thicken thin stems (stem darkening), by an "
+            "\n\nFreeType can thicken thin stems (stem darkening), in TrueType fonts only "
+            "under hintslight and in CFF fonts under every hint style, by an "
             "amount read off one global curve. The stock curve adds about 9% ink to a "
             "regular interface font at 16 px, more than most fonts need, and it is all or "
             "nothing."
@@ -447,8 +449,8 @@ def ask_reports(cfg, facts, ask, skipped):
             f"({auto_ppem():g} ppem now) and fades to nothing at twice that size, so HiDPI "
             f"text is left alone. It prints a FREETYPE_PROPERTIES line for "
             f"~/.config/environment.d/; nothing is written. The setting is global: every "
-            f"autofitted or CFF font gets the same curve, and only hintslight text changes "
-            f"(not GTK4 without hinting, not Chromium)."), opts, cur)
+            f"autofitted or CFF font gets the same curve. Chromium applies it to neither "
+            f"kind."), opts, cur)
         if d == "custom":
             while True:
                 d = number("darken", "ink gain in percent")

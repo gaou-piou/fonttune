@@ -41,7 +41,8 @@ NOHINT_XHEIGHT = ("nohint is on: with its snippet enabled these families are dra
                   "and keep the exact x-height at every size; the table is what hintslight "
                   "does with the snippet off.")
 NOHINT_DARKEN = ("nohint is on: with its snippet enabled these families are unhinted and the "
-                 "curve does not reach them; it still applies to every other font.")
+                 "curve does not reach the TrueType ones (CFF ones are still darkened); it "
+                 "still applies to every other font.")
 
 
 def wanted(cfg):
