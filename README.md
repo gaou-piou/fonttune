@@ -51,7 +51,7 @@ Where the hints of a re-encoded alternate miss its height (Manrope 5.000 `a.ss01
 1.3 px taller than the `o`), the step re-hints that glyph with fontforge (`steps/cff_hints.py`);
 a zone that most of the font's own letters leave unhinted does not count as missed. Outlines,
 widths and glyphs that reach their zones stay as they are; a re-hinted glyph keeps the designer's
-stems that have an edge in a zone. Without fontforge it says so and keeps the hints. CID-keyed
+stems that have an edge in a zone and both edges on its outline. Without fontforge it says so and keeps the hints. CID-keyed
 and CFF2 (variable) fonts are not re-hinted.
 
 `alts` (`--alts`, on in the `clean` profile) is for fonts that draw alternate letters
