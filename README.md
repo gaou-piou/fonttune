@@ -10,7 +10,7 @@ PKGBUILDs fetch it as a git source on `main`).
 Inputs are copied to `-o` first; steps edit the copies. A `fonttune.json` in
 the output records the version and the steps applied.
 
-Order: weights, trak, otf2ttf, overlaps, feature_cmap, even_spacing | pixel_grid, hint, alts, features, gasp.
+Order: weights, trak, otf2ttf, overlaps, feature_cmap, bake_darkening, even_spacing | pixel_grid, hint, alts, features, gasp.
 
 `overlaps` (`--overlaps`, on in the `clean` profile) merges the contours of the glyphs a static
 TrueType font flags as overlapping (OVERLAP_SIMPLE/COMPOUND) with skia-pathops and clears the
@@ -118,6 +118,43 @@ Without `FONTTUNE_DEV` (or false; AUR helpers) the PKGBUILDs always use the git 
 whatever is set. `FONTTUNE_REPO`/`FONTTUNE_REF` still pick the git source.
 
 Tests: `python -m pytest tests`.
+
+## The same weight everywhere: `bake_darkening`
+
+GTK and Firefox can thicken thin stems (FreeType's stem darkening); Chromium and Electron never
+do, so one font looks thinner there. `--bake-darkening auto` (the GNOME interface size) or a size
+in px draws that extra weight into the outlines, per font (CFF: per FontDict), by the amount
+FreeType itself adds; `none` only switches darkening off, so every program draws as thin as
+Chromium. In CFF fonts:
+
+- the vertical stems get wider; heights, advance widths and horizontal hints stay;
+- the font declares a huge `StdVW`, so FreeType stops darkening its vertical stems. It still
+  darkens horizontal ones, whatever a font says, so the widening is centred between the two
+  kinds of program;
+- `BlueScale` is lowered where Chromium's whole-pixel size (15 for 14.67) would otherwise make
+  the x-height one pixel taller than elsewhere.
+
+Each `BlueScale` value is tried on FreeType, and round letters stay level with flat ones below
+24 px. Only the baked size is matched, so some other sizes can differ by a pixel.
+`--bake-all-sizes` takes the value that leaves the fewest sizes from 11 to 32 px different (none
+for Manrope); round letters can stand a pixel above flat ones from 24 px up, in every
+program. The step lists the sizes left. A darkening curve whose `y4` is above 0 cannot be
+switched off by a font: the step then leaves the fonts alone.
+
+TrueType fonts are darkened by FreeType's autohinter, which no table can stop. FreeType 2.15
+computes the amount in pixels and applies it in font units, so its strength is 64 x ppem /
+unitsPerEm of what was meant: at 14.67 px about half at 2000 units per em, next to nothing at
+16000. So a TrueType font is rescaled to 16000 units per em (less if a glyph would not fit its
+16-bit coordinates) and its stems are widened; a FreeType that corrects this would darken it
+again. Rescaling drops TrueType instructions, so a font that has them is changed only when the
+hint step follows. Do not enable the package's hinting snippet (`hintconf`) for such a font:
+programs that obey it and programs that do not would draw it differently. A variable TrueType
+font can only have darkening switched off (`none`).
+
+Subpixel or grayscale antialiasing and the pixel size remain the program's choice. Darkening fades
+out at large sizes and the drawn weight does not, so headings come out bolder than before. CFF2
+fonts and collections (`.ttc`) are left as they are. It measures through python-freetype-py. Where stem darkening is off (FreeType's default), baking makes the text bolder
+in every program. `darken` refuses a font with the weight already drawn in.
 
 ## Stem darkening: `darken`
 

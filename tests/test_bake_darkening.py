@@ -1,0 +1,567 @@
+"""bake_darkening step: FreeType's stem darkening drawn into CFF outlines."""
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+from fontTools.fontBuilder import FontBuilder
+from fontTools.pens.boundsPen import BoundsPen
+from fontTools.pens.cu2quPen import Cu2QuPen
+from fontTools.pens.recordingPen import RecordingPen
+from fontTools.pens.t2CharStringPen import T2CharStringPen
+from fontTools.pens.transformPen import TransformPen
+from fontTools.pens.ttGlyphPen import TTGlyphPen
+from fontTools.ttLib import TTFont
+
+ROOT = Path(__file__).resolve().parent.parent
+STEP = ROOT / "fonttune" / "steps" / "bake_darkening.py"
+BIN = ROOT / "bin" / "fonttune"
+sys.path.insert(0, str(ROOT))
+pytest.importorskip("freetype")
+from fonttune import darken  # noqa: E402
+
+STOCK = [500, 400, 1000, 275, 1667, 275, 2333, 0]     # FreeType's darkening curve
+TEXT = "lonxH"
+BLUES = [-30, 0, 1080, 1110, 1440, 1470]
+
+
+def rect(pen, x0, y0, x1, y1):
+    pen.moveTo((x0, y0)); pen.lineTo((x1, y0)); pen.lineTo((x1, y1)); pen.lineTo((x0, y1))
+    pen.closePath()
+
+
+def ring(pen, k=0.5523):
+    def oval(x0, y0, x1, y1, ccw):
+        cx, cy, rx, ry = (x0 + x1) / 2, (y0 + y1) / 2, (x1 - x0) / 2, (y1 - y0) / 2
+        s = 1 if ccw else -1
+        pen.moveTo((cx, cy - ry))
+        pen.curveTo((cx + s * k * rx, cy - ry), (cx + s * rx, cy - k * ry), (cx + s * rx, cy))
+        pen.curveTo((cx + s * rx, cy + k * ry), (cx + s * k * rx, cy + ry), (cx, cy + ry))
+        pen.curveTo((cx - s * k * rx, cy + ry), (cx - s * rx, cy + k * ry), (cx - s * rx, cy))
+        pen.curveTo((cx - s * rx, cy - k * ry), (cx - s * k * rx, cy - ry), (cx, cy - ry))
+        pen.closePath()
+    oval(100, -30, 980, 1110, True)
+    oval(260, 130, 820, 950, False)
+
+
+def n(pen):
+    pen.moveTo((120, 0)); pen.lineTo((280, 0)); pen.lineTo((280, 920)); pen.lineTo((760, 920))
+    pen.lineTo((760, 0)); pen.lineTo((920, 0)); pen.lineTo((920, 1080)); pen.lineTo((120, 1080))
+    pen.closePath()
+
+
+def u(pen):
+    """Two stems and a bar at the bottom, flat on the x-height: stands for x."""
+    pen.moveTo((120, 0)); pen.lineTo((920, 0)); pen.lineTo((920, 1080)); pen.lineTo((760, 1080))
+    pen.lineTo((760, 160)); pen.lineTo((280, 160)); pen.lineTo((280, 1080)); pen.lineTo((120, 1080))
+    pen.closePath()
+
+
+def h(pen):
+    """Two stems up to the capital height and a bar between them."""
+    rect(pen, 120, 0, 280, 1440)
+    rect(pen, 760, 0, 920, 1440)
+    rect(pen, 280, 640, 760, 800)
+
+
+GLYPHS = {                      # char: (draw, hint operators before the path)
+    "l": (lambda p: rect(p, 100, 0, 260, 1440), [100, 160, "vstem"]),
+    "o": (ring, [-30, 160, 820, 160, "hstem", 100, 160, 560, 160, "vstem"]),
+    "n": (n, [920, 160, "hstem", 120, 160, 480, 160, "vstem"]),
+    "x": (u, [0, 160, 920, -20, "hstem", 120, 160, 480, 160, "vstem"]),
+    "H": (h, [640, 160, 640, -20, "hstem", 120, 160, 480, 160, "vstem"]),
+}
+
+
+def make(path, xh=1080, **private):
+    """xh: the x-height; private: extra entries of the Private dict."""
+    def glyph(draw, hints):
+        pen = T2CharStringPen(1100, None)
+        draw(pen)
+        cs = pen.getCharString()
+        cs.program[1:1] = hints                  # after the width
+        return cs
+    order = [".notdef", *GLYPHS]
+    fb = FontBuilder(2000, isTTF=False)
+    fb.setupGlyphOrder(order)
+    fb.setupCharacterMap({ord(c): c for c in GLYPHS})
+    def scaled(draw):
+        """The x-height glyphs o and x, stretched to xh."""
+        return lambda pen: draw(TransformPen(pen, (1, 0, 0, xh / 1080, 0, 0)))
+    glyphs = dict(GLYPHS)
+    if xh != 1080:
+        glyphs.update(o=(scaled(ring), []), x=(scaled(u), [xh, -20, "hstem"]))
+    fb.setupCFF("T", {}, {".notdef": glyph(lambda p: None, []),
+                          **{c: glyph(*g) for c, g in glyphs.items()}},
+                {"BlueValues": [-30, 0, xh, round(1110 * xh / 1080), 1440, 1470],
+                 "BlueScale": 0.03796, "BlueShift": 7, "BlueFuzz": 0, **private})
+    fb.setupHorizontalMetrics({g: (1100, 100) for g in order})
+    fb.setupHorizontalHeader(ascent=1600, descent=-400)
+    fb.setupNameTable({"familyName": "T", "styleName": "Regular"})
+    fb.setupOS2()
+    fb.setupPost()
+    fb.font.save(path)
+    return path
+
+
+def run(*args):
+    return subprocess.run([sys.executable, "-I", str(STEP), *map(str, args)],
+                          capture_output=True, text=True)
+
+
+def baked(tmp_path):
+    """-> (original, baked copy, output of the step)."""
+    original = make(tmp_path / "original.otf")
+    copy = Path(shutil.copy(original, tmp_path / "baked.otf"))
+    r = run("--ppem", "14.67", copy)
+    assert r.returncode == 0, r.stderr
+    return str(original), str(copy), r.stdout
+
+
+def outline(path, glyph):
+    """(xMin, yMin, xMax, yMax), advance width and the charstring program."""
+    font = TTFont(path)
+    cs = font["CFF "].cff[0].CharStrings[glyph]
+    pen = BoundsPen(None)
+    cs.draw(pen)
+    return pen.bounds, cs.width, cs.program
+
+
+def stems(program, op):
+    """Edges of the hstem or vstem hints of a charstring that starts with its width."""
+    args, edges, pos = [], [], 0
+    for token in program:
+        if not isinstance(token, str):
+            args.append(token)
+            continue
+        if token == op:
+            for start, size in zip(args[len(args) % 2::2], args[len(args) % 2 + 1::2]):
+                edges.append((pos + start, pos + start + size))
+                pos += start + size
+            return edges
+        if token not in ("hstem", "vstem"):
+            break
+        args = []
+    return edges
+
+
+def test_baked_font_looks_like_the_darkened_original_with_or_without_darkening(tmp_path):
+    original, copy, _ = baked(tmp_path)
+    with darken.renderer(None) as plain, darken.renderer(STOCK) as dark:
+        target = dark.ink(original, 14.67, TEXT)
+        assert plain.ink(original, 14.67, TEXT) < 0.9 * target          # what Chromium draws today
+        for name, renderer in (("Chromium, no darkening", plain), ("GTK and Firefox", dark)):
+            assert renderer.ink(copy, 14.67, TEXT) == pytest.approx(target, rel=0.04), name
+
+
+def test_only_vertical_stems_get_wider(tmp_path):
+    original, copy, _ = baked(tmp_path)
+    grown = set()
+    for glyph in GLYPHS:
+        (x0, y0, x1, y1), width, program = outline(original, glyph)
+        (a0, b0, a1, b1), new_width, new_program = outline(copy, glyph)
+        assert (b0, b1, new_width) == (y0, y1, width), glyph          # heights and advance stay
+        assert abs((a0 + a1) - (x0 + x1)) <= 2, glyph                 # the glyph stays centred
+        grown.add(round((a1 - a0) - (x1 - x0)))
+        assert stems(new_program, "hstem") == stems(program, "hstem"), glyph
+        for (left, right), (new_left, new_right) in zip(stems(program, "vstem"),
+                                                        stems(new_program, "vstem")):
+            assert new_left < left and new_right > right, glyph
+    assert min(grown) > 10 and max(grown) - min(grown) <= 2, grown    # the same for every glyph
+
+
+def test_x_height_is_the_same_at_the_size_chromium_rounds_to(tmp_path):
+    """11 pt is 14.67 px; Chromium draws 15 px, and without darkening FreeType boosts
+    an x-height of 8.1 px to 9."""
+    original, copy, _ = baked(tmp_path)
+
+    def top(renderer, font, ppem, char):
+        return round(renderer.extent(font, ppem, char)[0])
+    with darken.renderer(None) as plain, darken.renderer(STOCK) as dark:
+        assert (top(dark, original, 14.67, "x"), top(plain, original, 15, "x")) == (8, 9)
+        assert (top(dark, copy, 14.67, "x"), top(plain, copy, 15, "x")) == (8, 8)
+        assert top(plain, copy, 15, "o") == 8                        # overshoot still suppressed
+
+
+def differing_sizes(font):
+    """Sizes from 11 to 32 px where x or H take other rows without darkening than with it."""
+    with darken.renderer(None) as plain, darken.renderer(STOCK) as dark:
+        return [s for s in range(11, 33)
+                if any(round(plain.extent(font, s, c)[0]) != round(dark.extent(font, s, c)[0]) for c in "xH")]
+
+
+def test_all_sizes_keeps_the_heights_at_every_size(tmp_path):
+    original, copy, _ = baked(tmp_path)
+    assert differing_sizes(copy)                            # the default only fixes the baked size
+    exact = str(shutil.copy(original, tmp_path / "exact.otf"))
+    r = run("--ppem", "14.67", "--all-sizes", exact)
+    assert r.returncode == 0 and "same heights at every size" in r.stdout, r.stdout + r.stderr
+    assert differing_sizes(exact) == []
+    scale = TTFont(exact)["CFF "].cff[0].Private.BlueScale
+    assert 24 / 2000 <= scale < TTFont(copy)["CFF "].cff[0].Private.BlueScale    # overshoot kept to 24 px
+
+
+def test_second_run_changes_nothing(tmp_path):
+    _, copy, first = baked(tmp_path)
+    programs = [outline(copy, g)[2] for g in GLYPHS]
+    r = run("--ppem", "14.67", copy)
+    assert r.returncode == 0 and "already" in r.stdout and "wider" in first, r.stdout + first
+    assert [outline(copy, g)[2] for g in GLYPHS] == programs
+
+
+def test_seac_glyph_is_kept_and_does_not_stop_the_step(tmp_path):
+    path = make(tmp_path / "t.otf")
+    font = TTFont(path, recalcBBoxes=False)
+    cs = font["CFF "].cff[0].CharStrings["x"]
+    cs.decompile()
+    cs.program[:] = [1100, 0, 0, 34, 194, "endchar"]
+    font.save(path)
+    r = run("--ppem", "14.67", path)
+    assert r.returncode == 0 and "wider" in r.stdout, r.stdout + r.stderr
+
+
+def icons(pen):
+    """Two shapes drawn in opposite directions, and a ring (Nerd Fonts icons)."""
+    rect(pen, 100, 0, 300, 400)                                   # counterclockwise
+    pen.moveTo((500, 0)); pen.lineTo((500, 400)); pen.lineTo((700, 400)); pen.lineTo((700, 0))
+    pen.closePath()                                               # clockwise, on its own
+    rect(pen, 100, 600, 900, 1400)
+    pen.moveTo((300, 800)); pen.lineTo((300, 1200)); pen.lineTo((700, 1200)); pen.lineTo((700, 800))
+    pen.closePath()                                               # its counter
+
+
+def contours(path, glyph):
+    """Width of each contour."""
+    font = TTFont(path)
+    pen = RecordingPen()
+    font.getGlyphSet()[glyph].draw(pen)
+    out, xs = [], []
+    for op, points in pen.value:
+        xs += [x for x, _ in points]
+        if op == "closePath":
+            out.append(max(xs) - min(xs))
+            xs = []
+    return out
+
+
+def test_a_shape_drawn_the_other_way_round_gets_bolder_too(tmp_path, monkeypatch):
+    monkeypatch.setitem(GLYPHS, "I", (icons, []))
+    original, copy, _ = baked(tmp_path)
+    first, other, box, counter = (b - a for a, b in zip(contours(original, "I"), contours(copy, "I")))
+    assert first > 10 and other == first and box == first, (first, other, box, counter)
+    assert counter == -first                                      # a counter gets narrower
+
+
+def test_variable_cff2_fonts_are_named_as_such(tmp_path):
+    path = make(tmp_path / "t.otf")
+    font = TTFont(path)
+    from fontTools.cffLib.CFFToCFF2 import convertCFFToCFF2
+    convertCFFToCFF2(font)
+    font.save(path)
+    r = run("--ppem", "14.67", path)
+    assert r.returncode == 0 and "CFF2" in r.stdout and "left as it is" in r.stdout, r.stdout + r.stderr
+
+
+def fonttune_cli(*args):
+    return subprocess.run([sys.executable, str(BIN), *map(str, args)], capture_output=True, text=True,
+                          env={"PATH": "/usr/bin:/bin", "HOME": "/nonexistent",
+                               "XDG_CONFIG_HOME": "/nonexistent"})
+
+
+def test_darken_refuses_to_fit_a_curve_on_a_baked_font(tmp_path):
+    """Its weight is in the outlines: the curve would come out several times too strong."""
+    _, copy, output = baked(tmp_path)
+    assert "vertical-stem darkening off" in output, output
+    r = fonttune_cli("darken", "--ppem", "14.67", copy)
+    assert r.returncode == 2 and "baked in" in r.stderr, r.stdout + r.stderr
+
+
+def test_a_font_collection_is_copied_with_a_note(tmp_path):
+    from fontTools.ttLib import TTCollection
+    collection = TTCollection()
+    collection.fonts = [TTFont(make(tmp_path / "a.otf"))]
+    path = tmp_path / "c.ttc"
+    collection.save(path)
+    r = fonttune_cli("run", "--no-config", "--bake-darkening", "14.67", "-o", tmp_path / "out", path)
+    assert r.returncode == 0 and "no step edits collections" in r.stdout + r.stderr, r.stdout + r.stderr
+    assert (tmp_path / "out" / "c.ttc").read_bytes() == path.read_bytes()
+
+
+def test_the_summary_of_choices_names_the_step():
+    from fonttune import advice
+    from fonttune.cli import DEFAULTS
+    state = {"firefox": {}, "chromium_flag_files": [], "gtk": {}, "rendering": "automatic"}
+    text = advice.render({**DEFAULTS, "bake_darkening": "auto"}, hs="slight", state=state)
+    assert "darkening drawn in" in text, text
+
+
+def test_advice_keeps_the_hinting_snippet_off_for_a_baked_font():
+    """Apps that obey hintmedium and those that do not would draw differently."""
+    from fonttune import advice
+    from fonttune.cli import DEFAULTS
+    state = {"firefox": {}, "chromium_flag_files": [], "gtk": {}, "rendering": "automatic"}
+    cfg = {**DEFAULTS, "hint": "natural", "bake_darkening": "auto"}
+    for hs in ("slight", "medium"):
+        text = advice.render(cfg, hs=hs, state=state)
+        assert "leave the package's 80-<package>.conf off" in " ".join(text.split()), text
+        assert "ln -s /usr/share/fontconfig/conf.avail/80" not in text and "font-hinting" not in text, text
+
+
+def test_cli_runs_the_step_and_checks_its_value(tmp_path):
+    font = make(tmp_path / "t.otf")
+    base = [sys.executable, str(BIN), "run", "--no-config", "-o", str(tmp_path / "out")]
+    env = {"PATH": "/usr/bin:/bin", "HOME": str(tmp_path), "XDG_CONFIG_HOME": str(tmp_path)}
+
+    def fonttune(*args, **extra):
+        return subprocess.run([*base, *args, str(font)], capture_output=True, text=True,
+                              env={**env, **extra})
+    r = fonttune("--bake-darkening", "14.67")
+    assert r.returncode == 0 and "bake_darkening" in r.stdout and "wider" in r.stdout, r.stderr
+    assert outline(tmp_path / "out" / "t.otf", "l")[0] != outline(font, "l")[0]
+    assert "bake_darkening" in fonttune("--dry-run", FONTTUNE_BAKE_DARKENING="auto").stdout
+    r = fonttune("--bake-darkening", "14.67", "--bake-all-sizes")
+    assert r.returncode == 0 and "same heights" in r.stdout, r.stdout + r.stderr
+    r = fonttune(FONTTUNE_BAKE_DARKENING="14.67", FONTTUNE_BAKE_ALL_SIZES="true")
+    assert r.returncode == 0 and "same heights" in r.stdout, r.stdout + r.stderr
+    r = fonttune("--bake-darkening", "-3", "--dry-run")
+    assert r.returncode != 0 and "bake_darkening" in r.stderr
+
+
+def test_configure_asks_about_darkening(monkeypatch, capsys):
+    from fonttune import prompts
+    from fonttune.cli import DEFAULTS
+    asked = {}
+
+    offered = {}
+
+    def choice(key, title, options, default):
+        asked[key] = title
+        offered[key] = options
+        return "auto" if key == "bake_darkening" else default
+    monkeypatch.setattr(prompts, "choice", choice)
+    monkeypatch.setattr(prompts, "yesno", lambda key, title, default: asked.update({key: title}) or default)
+    monkeypatch.setattr(prompts, "hintstyle", lambda: "slight")
+    facts = {"trak": False, "gridable": False, "hintable": False, "variable": False, "cff": True,
+             "freetype": True, "fontbakery": False}
+    cfg = prompts.ask_config(DEFAULTS, facts)
+    assert cfg["bake_darkening"] == "auto" and "Chromium" in asked["bake_darkening"]
+    assert "where stem darkening is on" in offered["bake_darkening"][0][1]
+    assert cfg["bake_all_sizes"] is False and "every size" in asked["bake_all_sizes"]
+    assert [v for v, _ in offered["bake_darkening"]][:3] == ["", "auto", "none"]
+    asked.clear()
+    cfg = prompts.ask_config(DEFAULTS, {**facts, "cff": False})          # TrueType: asked too
+    assert cfg["bake_darkening"] == "auto" and "bake_all_sizes" not in asked, asked
+    asked.clear()
+    cfg = prompts.ask_config({**DEFAULTS, "bake_darkening": "auto"}, {**facts, "freetype": False})
+    assert "bake_darkening" not in asked and cfg["bake_darkening"] == ""
+    assert "needs python-freetype-py" in capsys.readouterr().out
+
+
+def dotted(pen):
+    """A counter with a stroke across its edge, as in CJK glyphs and Cyrillic De."""
+    rect(pen, 0, 0, 1000, 1000)
+    pen.moveTo((200, 200)); pen.lineTo((200, 800)); pen.lineTo((800, 800)); pen.lineTo((800, 200))
+    pen.closePath()                                               # the counter
+    rect(pen, 150, 400, 450, 600)                                 # turns like the outline
+
+
+def test_a_stroke_across_a_counter_gets_bolder(tmp_path, monkeypatch):
+    monkeypatch.setitem(GLYPHS, "D", (dotted, []))
+    original, copy, _ = baked(tmp_path)
+    outer, counter, stroke = (b - a for a, b in zip(contours(original, "D"), contours(copy, "D")))
+    assert outer > 10 and stroke == outer and counter == -outer, (outer, counter, stroke)
+
+
+@pytest.mark.parametrize("xh", [1000, 1040, 1080, 1120, 1160])
+def test_heights_match_where_they_did_and_round_letters_stay_level(tmp_path, xh):
+    original = make(tmp_path / "original.otf", xh=xh)
+    copy = str(shutil.copy(original, tmp_path / "baked.otf"))
+    r = run("--ppem", "14.67", copy)
+    assert r.returncode == 0, r.stderr
+    with darken.renderer(None) as plain, darken.renderer(STOCK) as dark:
+        def rows(renderer, font, size, char):
+            return round(renderer.extent(str(font), size, char)[0])
+        for c in "xH":
+            if rows(plain, original, 15, c) == rows(dark, original, 14.67, c):
+                assert rows(plain, copy, 15, c) == rows(dark, copy, 14.67, c), c
+        uneven = [(size, name) for size in range(11, 24) for name, rn in (("plain", plain), ("dark", dark))
+                  if rows(rn, copy, size, "o") - rows(rn, copy, size, "x")
+                  > rows(rn, original, size, "o") - rows(rn, original, size, "x")]
+        assert not uneven, uneven
+
+
+@pytest.mark.parametrize("stdhw, kept", [(50, True), (120, False)])
+def test_the_contrast_freetype_reads_from_stem_widths_stays(tmp_path, stdhw, kept):
+    """StdVW > 2 StdHW gives horizontal stems more darkening."""
+    path = make(tmp_path / "t.otf", StdHW=stdhw, StdVW=160)
+    r = run("--ppem", "14.67", path)
+    assert r.returncode == 0, r.stderr
+    private = TTFont(path)["CFF "].cff[0].Private
+    assert (private.StdVW, private.StdHW) == (2000, stdhw if kept else 2000)
+
+
+def test_a_curve_that_never_stops_darkening_leaves_the_font_alone(tmp_path):
+    path = make(tmp_path / "t.otf")
+    before = path.read_bytes()
+    r = subprocess.run([sys.executable, "-I", str(STEP), "--ppem", "14.67", str(path)], capture_output=True,
+                       text=True, env={"PATH": "/usr/bin:/bin", "FREETYPE_PROPERTIES":
+                                       "cff:darkening-parameters=500,500,1000,400,1667,350,2333,300"})
+    assert r.returncode == 0 and "left as it is" in r.stdout and "y4" in r.stdout, r.stdout + r.stderr
+    assert path.read_bytes() == before
+
+
+# --- TrueType: the autofitter darkens them; a large unitsPerEm keeps it from doing so ---------
+
+def make_ttf(path, upm=2000, wide=False, bytecode=False):
+    def glyph(draw):
+        pen = TTGlyphPen(None)
+        draw(Cu2QuPen(pen, 1.0, reverse_direction=True))
+        return pen.glyph()
+
+    def accented():
+        pen = TTGlyphPen({"l": None, "dot": None})
+        pen.addComponent("l", (1, 0, 0, 1, 0, 0))
+        pen.addComponent("dot", (1, 0, 0, 1, 0, 0))
+        return pen.glyph()
+    glyphs = {".notdef": TTGlyphPen(None).glyph(), "dot": glyph(lambda p: rect(p, 100, 1520, 260, 1660)),
+              **{c: glyph(draw) for c, (draw, _) in GLYPHS.items()}, "lacute": accented()}
+    if wide:
+        glyphs["dash"] = glyph(lambda p: rect(p, 0, 500, 5000, 660))     # 8 x 5000 > 32767
+    order = list(glyphs)
+    fb = FontBuilder(upm, isTTF=True)
+    fb.setupGlyphOrder(order)
+    cmap = {**{ord(c): c for c in GLYPHS}, 0x13a: "lacute"}
+    if wide:
+        cmap[0x2014] = "dash"
+    fb.setupCharacterMap(cmap)
+    fb.setupGlyf(glyphs)
+    fb.setupHorizontalMetrics({g: (1100, getattr(fb.font["glyf"][g], "xMin", 0)) for g in order})
+    fb.setupHorizontalHeader(ascent=1700, descent=-400)
+    fb.setupNameTable({"familyName": "T", "styleName": "Regular"})
+    fb.setupOS2()
+    fb.setupPost()
+    if bytecode:
+        from fontTools.ttLib import newTable
+        from fontTools.ttLib.tables.ttProgram import Program
+        prep = newTable("prep")
+        prep.program = Program()
+        prep.program.fromBytecode(bytes([0xB8, 0x01, 0xFF, 0x85]))
+        fb.font["prep"] = prep
+    fb.font.save(path)
+    return path
+
+
+def box(path, glyph):
+    """(xMin, yMin, xMax, yMax) and the advance, in units of 1/2000 em."""
+    font = TTFont(path)
+    k = 2000 / font["head"].unitsPerEm
+    pen = BoundsPen(font.getGlyphSet())
+    font.getGlyphSet()[glyph].draw(pen)
+    return tuple(v * k for v in pen.bounds), font["hmtx"][glyph][0] * k
+
+
+def baked_ttf(tmp_path, *args, **kwargs):
+    original = make_ttf(tmp_path / "original.ttf", **kwargs)
+    copy = Path(shutil.copy(original, tmp_path / "baked.ttf"))
+    r = run("--ppem", "14.67", *args, copy)
+    assert r.returncode == 0, r.stderr
+    return str(original), str(copy), r.stdout
+
+
+def test_baked_truetype_looks_like_the_darkened_original_with_or_without_darkening(tmp_path):
+    original, copy, output = baked_ttf(tmp_path)
+    assert TTFont(copy)["head"].unitsPerEm == 16000 and "wider" in output, output
+    with darken.renderer(None) as plain, darken.renderer(STOCK) as dark:
+        target = dark.ink(original, 14.67, TEXT)
+        assert plain.ink(original, 14.67, TEXT) < 0.95 * target
+        for name, renderer in (("Chromium, no darkening", plain), ("GTK and Firefox", dark)):
+            assert renderer.ink(copy, 14.67, TEXT) == pytest.approx(target, rel=0.04), name
+
+
+def test_baked_truetype_keeps_heights_and_advances_composites_included(tmp_path):
+    original, copy, _ = baked_ttf(tmp_path)
+    grown = {}
+    for glyph in (*GLYPHS, "lacute"):
+        (x0, y0, x1, y1), width = box(original, glyph)
+        (a0, b0, a1, b1), new_width = box(copy, glyph)
+        assert (b0, b1, new_width) == (y0, y1, width), glyph
+        assert abs((a0 + a1) - (x0 + x1)) <= 2, glyph
+        grown[glyph] = (a1 - a0) - (x1 - x0)
+    assert min(grown.values()) > 5 and max(grown.values()) - min(grown.values()) <= 2, grown
+
+
+def test_truetype_none_only_switches_darkening_off(tmp_path):
+    original, copy, output = baked_ttf(tmp_path, "--no-weight")
+    assert TTFont(copy)["head"].unitsPerEm == 16000 and "wider" not in output, output
+    assert all(box(copy, g) == box(original, g) for g in (*GLYPHS, "lacute"))
+    with darken.renderer(None) as plain, darken.renderer(STOCK) as dark:
+        assert dark.ink(copy, 14.67, TEXT) == pytest.approx(plain.ink(copy, 14.67, TEXT), rel=0.02)
+
+
+def test_cff_none_only_switches_darkening_off(tmp_path):
+    original = make(tmp_path / "original.otf")
+    copy = str(shutil.copy(original, tmp_path / "none.otf"))
+    r = run("--ppem", "14.67", "--no-weight", copy)
+    assert r.returncode == 0 and "wider" not in r.stdout, r.stdout + r.stderr
+    assert all(outline(copy, g)[:2] == outline(original, g)[:2] for g in GLYPHS)
+    assert TTFont(copy)["CFF "].cff[0].Private.StdVW == 2000
+
+
+def test_second_run_on_a_baked_truetype_changes_nothing(tmp_path):
+    _, copy, _ = baked_ttf(tmp_path)
+    before = Path(copy).read_bytes()
+    r = run("--ppem", "14.67", copy)
+    assert r.returncode == 0 and "already" in r.stdout, r.stdout
+    assert Path(copy).read_bytes() == before
+
+
+def test_bytecode_is_only_dropped_when_the_font_is_hinted_again(tmp_path):
+    path = make_ttf(tmp_path / "t.ttf", bytecode=True)
+    before = path.read_bytes()
+    r = run("--ppem", "14.67", path)
+    assert r.returncode == 0 and "hint step" in r.stdout and path.read_bytes() == before, r.stdout
+    r = run("--ppem", "14.67", "--hint-follows", path)
+    font = TTFont(path)
+    assert r.returncode == 0 and font["head"].unitsPerEm == 16000 and "prep" not in font, r.stdout
+
+
+def test_a_glyph_too_wide_for_16000_units_scales_the_font_as_far_as_it_fits(tmp_path):
+    original, copy, output = baked_ttf(tmp_path, wide=True)
+    upm = TTFont(copy)["head"].unitsPerEm
+    assert 8000 < upm < 16000 and "too large" in output, output
+
+
+def test_a_positioning_value_too_large_for_16000_units_scales_the_font_as_far_as_it_fits(tmp_path):
+    """Anchors and kerns are 16-bit too, and can reach beyond the glyph boxes."""
+    from fontTools.feaLib.builder import addOpenTypeFeaturesFromString
+    path = make_ttf(tmp_path / "t.ttf")
+    font = TTFont(path)
+    addOpenTypeFeaturesFromString(font, "feature kern { pos l o -5000; } kern;")     # x 8 = -40000
+    font.save(path)
+    r = run("--ppem", "14.67", path)
+    assert r.returncode == 0 and "wider" in r.stdout and "too large" in r.stdout, r.stdout + r.stderr
+    assert 4000 < TTFont(path)["head"].unitsPerEm < 16000
+
+
+def test_a_truetype_font_that_is_not_darkened_is_left_alone(tmp_path):
+    path = make_ttf(tmp_path / "t.ttf")
+    before = path.read_bytes()
+    r = run("--ppem", "60", path)                  # stems of 4.8 px: beyond the darkening curve
+    assert r.returncode == 0 and "left as it is" in r.stdout and path.read_bytes() == before, r.stdout
+
+
+def test_darken_refuses_a_truetype_font_darkening_cannot_reach(tmp_path):
+    _, copy, _ = baked_ttf(tmp_path)
+    r = fonttune_cli("darken", "--ppem", "14.67", copy)
+    assert r.returncode == 2 and "baked in" in r.stderr, r.stdout + r.stderr
+
+
+@pytest.mark.skipif(not shutil.which("ttfautohint"), reason="needs ttfautohint")
+def test_the_pipeline_converts_rescales_and_hints(tmp_path):
+    font = make(tmp_path / "t.otf")
+    r = fonttune_cli("run", "--no-config", "--otf2ttf", "--hint", "natural", "--bake-darkening", "14.67",
+                     "-o", tmp_path / "out", font)
+    assert r.returncode == 0, r.stdout + r.stderr
+    built = TTFont(tmp_path / "out" / "t.ttf")
+    assert built["head"].unitsPerEm == 16000 and "fpgm" in built and "wider" in r.stdout, r.stdout

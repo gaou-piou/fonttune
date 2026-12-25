@@ -140,6 +140,18 @@ def report(fonts, curve, sizes, text=TEXT):
     return rows
 
 
+def baked(font):
+    """True when bake_darkening has been here: a CFF stem width of a whole em, or a TrueType
+    font so fine that FreeType's darkening does not reach it."""
+    from fontTools.ttLib import TTFont
+    with TTFont(font, lazy=True, fontNumber=0) as f:
+        if "CFF " not in f:
+            return "glyf" in f and f["head"].unitsPerEm >= 8000
+        top = f["CFF "].cff[0]
+        privates = [d.Private for d in top.FDArray] if hasattr(top, "FDArray") else [top.Private]
+        return any((getattr(p, "StdVW", None) or 0) >= f["head"].unitsPerEm for p in privates)
+
+
 def main(argv=None):
     from .system import auto_ppem
     ap = argparse.ArgumentParser(prog="fonttune darken", description=__doc__,
@@ -164,6 +176,9 @@ def main(argv=None):
         ap.error("--ppem must be at least 1 and --zero-at below 10000")
     if not 0 < a.ink <= 20:
         ap.error("--ink is a percentage in (0, 20]")
+    if baked(a.fonts[0]):
+        ap.error(f"{a.fonts[0]} has darkening baked in (bake_darkening): fit the curve on the "
+                 "original font")
     s, curve, gain = fit(a.fonts[0], ppem, zero, a.ink / 100)
     if err := check(curve):
         raise SystemExit(f"darken: internal error, curve {curve}: {err}")
