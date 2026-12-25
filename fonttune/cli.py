@@ -34,6 +34,8 @@ STEPS = [
     ("otf2ttf", "convert CFF outlines to TrueType (cu2qu); FreeType then autohints them"),
     ("overlaps", "merge the contours of glyphs flagged as overlapping (static TrueType) and clear the flag"),
     ("feature_cmap", "encode the alternates the baked features substitute, so they are hinted like letters"),
+    ("bake_darkening", "draw FreeType's stem darkening into CFF outlines, so programs that never "
+                       "darken (Chromium) show the same weight"),
     ("even_spacing", "class-kerning GPOS lookup that evens out letter pairs"),
     ("pixel_grid", "round advances and kerning to whole pixels at one ppem"),
     ("hint", "ttfautohint bytecode (FreeType runs it at hintmedium/hintfull only; see `hintconf`)"),
@@ -48,14 +50,15 @@ DEFAULTS = {
     "pixel_grid": "", "hint": "", "nohint": False, "hint_mode": "auto", "hint_min": "auto",
     "hint_max": "auto", "hint_limit": "auto", "hint_xheight": "auto", "hint_xsnap": "auto",
     "alts": False, "features": "", "feature_target": "calt", "feature_cmap": True,
-    "feature_family": "", "feature_suffix": "", "gasp": "keep", "ppem": 16.0,
+    "feature_family": "", "feature_suffix": "", "gasp": "keep", "ppem": 16.0, "bake_darkening": "",
+    "bake_all_sizes": False,
     "even_strength": "auto", "even_depth": "auto", "even_max": "auto", "even_min": "auto",
     # reports printed after the steps (fonttune/report.py); they never change a font
     "check": "", "xheight": False, "darken": "",
 }
-BOOLS = {"otf2ttf", "overlaps", "weights", "alts", "xheight", "nohint", "feature_cmap"}
-PROMPTED = ("otf2ttf", "overlaps", "weights", "trak", "even_spacing", "pixel_grid", "hint", "nohint", "alts",
-            "features", "feature_suffix", "gasp", "check", "xheight", "darken")
+BOOLS = {"otf2ttf", "overlaps", "weights", "alts", "xheight", "nohint", "feature_cmap", "bake_all_sizes"}
+PROMPTED = ("otf2ttf", "overlaps", "weights", "trak", "even_spacing", "pixel_grid", "hint", "nohint",
+            "bake_darkening", "bake_all_sizes", "alts", "features", "feature_suffix", "gasp", "check", "xheight", "darken")
 
 CONFIG = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "fonttune" / "config.toml"
 DEV = CONFIG.with_name("dev")  # the local tree the PKGBUILDs use with FONTTUNE_DEV=true
@@ -215,6 +218,9 @@ def validate(cfg):
         die("even_spacing must be all or a comma list of latin,greek,cyrillic")
     if cfg["pixel_grid"] and not re.fullmatch(r"auto|\d+(\.\d+)?", str(cfg["pixel_grid"])):
         die("pixel_grid must be empty, auto or a size in ppem")
+    size = str(cfg["bake_darkening"])
+    if size and size != "auto" and not (re.fullmatch(r"\d+(\.\d+)?", size) and 4 <= float(size) < 1000):
+        die(f"bake_darkening must be empty, auto or a size in px (4 to 1000), not {size!r}")
     for k in ("even_strength", "even_depth", "even_max", "even_min"):
         if str(cfg[k]) != "auto" and not re.fullmatch(r"\d+(\.\d+)?", str(cfg[k])):
             die(f"{k} must be auto or a number")
@@ -326,6 +332,8 @@ def run(cfg, ns, fonts, out, dry):
     if off:  # not an error: a PKGBUILD runs `--only weights,trak` whatever the config says
         note(f"--only {','.join(off)}: switched off in this configuration, not run "
              "(set it with its flag, a profile or config.toml)")
+    if cfg["bake_all_sizes"] and not cfg["bake_darkening"]:
+        note("bake_all_sizes does nothing without bake_darkening")
     names = [Path(f).name for f in fonts]
     if len(set(names)) < len(names):
         die("two input fonts share a file name; their outputs would overwrite each other")
@@ -354,6 +362,9 @@ def run(cfg, ns, fonts, out, dry):
             shutil.copy2(f, dst)
             work.append(dst)
     ttfs = [w for w in work if w.suffix.lower() in (".ttf", ".otf")]
+    for w in work:
+        if w.suffix.lower() in (".ttc", ".otc"):
+            note(f"{w.name}: copied unchanged, no step edits collections")
     jobs = ns.jobs or os.cpu_count() or 1
     workdir = ttfs[0].parent if ttfs else Path(".")
 
@@ -375,7 +386,7 @@ def run(cfg, ns, fonts, out, dry):
             baked["tags"] = resolve_features(cfg, ttfs, ns) if cfg["features"] else ""
         return baked["tags"]
 
-    for step in plan:
+    for step in plan if ttfs else []:
         if step == "weights":
             py("fix_weights", *ttfs)
         elif step == "trak":
@@ -413,6 +424,10 @@ def run(cfg, ns, fonts, out, dry):
                 for sk in ns.feature_skip:
                     args += ["--skip", sk]
                 py("feature_cmap", *args, *ttfs)
+        elif step == "bake_darkening":
+            size = str(cfg["bake_darkening"])
+            py("bake_darkening", "--ppem", auto_ppem() if size == "auto" else size,
+               *(["--all-sizes"] if cfg["bake_all_sizes"] else []), *ttfs)
         elif step == "even_spacing":
             d = step_dir("even")
             args = ["--ppem", cfg["ppem"]]
@@ -576,6 +591,12 @@ def main(argv=None):
         p.add_argument("--trak", help="'strip', 'stat', 'auto' (bake at the GNOME UI font size), 'usage' (bake "
                        "each family at the size GNOME uses it: interface, document or "
                        "monospace font) or a size in pt to bake")
+        p.add_argument("--bake-darkening", dest="bake_darkening",
+                       help="CFF fonts: draw FreeType's stem darkening into the outlines, at 'auto' "
+                            "(the GNOME interface size) or a size in px")
+        p.add_argument("--bake-all-sizes", dest="bake_all_sizes", action="store_true", default=None,
+                       help="with --bake-darkening: the same x-height and capitals with and without "
+                            "darkening at every size from 11 to 32 px")
         p.add_argument("--even-spacing", dest="even_spacing", help="latin,greek,cyrillic or all")
         p.add_argument("--pixel-grid", dest="pixel_grid", help="auto or target ppem")
         p.add_argument("--ppem", type=float)

@@ -6,6 +6,7 @@ LABELS = [
     ("otf2ttf", "CFF -> TrueType"), ("overlaps", "merge flagged overlaps"), ("weights", "usWeightClass fix"), ("trak", "trak table"),
     ("even_spacing", "even spacing"), ("pixel_grid", "pixel grid (ppem)"),
     ("hint", "ttfautohint preset"), ("nohint", "hintnone snippet"),
+    ("bake_darkening", "darkening drawn in (px)"), ("bake_all_sizes", "same heights at every size"),
     ("alts", "aalt alternates -> cvXX"),
     ("features", "baked features"), ("feature_cmap", "alternates encoded (hinted)"),
     ("feature_suffix", "family suffix"), ("gasp", "gasp table"),
