@@ -123,8 +123,9 @@ Tests: `python -m pytest tests`.
 
 GTK and Firefox can thicken thin stems (FreeType's stem darkening); Chromium and Electron never
 do, so one font looks thinner there. `--bake-darkening auto` (the GNOME interface size) or a size
-in px draws that extra weight into the outlines of CFF fonts, per font and per FontDict, by the
-amount FreeType itself adds:
+in px draws that extra weight into the outlines, per font (CFF: per FontDict), by the amount
+FreeType itself adds; `none` only switches darkening off, so every program draws as thin as
+Chromium. In CFF fonts:
 
 - the vertical stems get wider; heights, advance widths and horizontal hints stay;
 - the font declares a huge `StdVW`, so FreeType stops darkening its vertical stems. It still
@@ -140,10 +141,19 @@ for Manrope); round letters can stand a pixel above flat ones from 24 px up, in 
 program. The step lists the sizes left. A darkening curve whose `y4` is above 0 cannot be
 switched off by a font: the step then leaves the fonts alone.
 
+TrueType fonts are darkened by FreeType's autohinter, which no table can stop. FreeType 2.15
+computes the amount in pixels and applies it in font units, so its strength is 64 x ppem /
+unitsPerEm of what was meant: at 14.67 px about half at 2000 units per em, next to nothing at
+16000. So a TrueType font is rescaled to 16000 units per em (less if a glyph would not fit its
+16-bit coordinates) and its stems are widened; a FreeType that corrects this would darken it
+again. Rescaling drops TrueType instructions, so a font that has them is changed only when the
+hint step follows. Do not enable the package's hinting snippet (`hintconf`) for such a font:
+programs that obey it and programs that do not would draw it differently. A variable TrueType
+font can only have darkening switched off (`none`).
+
 Subpixel or grayscale antialiasing and the pixel size remain the program's choice. Darkening fades
-out at large sizes and the drawn weight does not, so headings come out bolder than before.
-TrueType and CFF2 fonts and collections (`.ttc`) are left as they are. It measures through
-python-freetype-py. Where stem darkening is off (FreeType's default), baking makes the text bolder
+out at large sizes and the drawn weight does not, so headings come out bolder than before. CFF2
+fonts and collections (`.ttc`) are left as they are. It measures through python-freetype-py. Where stem darkening is off (FreeType's default), baking makes the text bolder
 in every program. `darken` refuses a font with the weight already drawn in.
 
 ## Stem darkening: `darken`

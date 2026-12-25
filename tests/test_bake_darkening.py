@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 from fontTools.fontBuilder import FontBuilder
 from fontTools.pens.boundsPen import BoundsPen
+from fontTools.pens.cu2quPen import Cu2QuPen
 from fontTools.pens.recordingPen import RecordingPen
 from fontTools.pens.t2CharStringPen import T2CharStringPen
 from fontTools.pens.transformPen import TransformPen
@@ -209,26 +210,6 @@ def test_second_run_changes_nothing(tmp_path):
     assert [outline(copy, g)[2] for g in GLYPHS] == programs
 
 
-def test_truetype_fonts_are_left_alone(tmp_path):
-    pen = TTGlyphPen(None)
-    rect(pen, 100, 0, 260, 1440)
-    fb = FontBuilder(2000, isTTF=True)
-    fb.setupGlyphOrder([".notdef", "l"])
-    fb.setupCharacterMap({0x6c: "l"})
-    fb.setupGlyf({".notdef": TTGlyphPen(None).glyph(), "l": pen.glyph()})
-    fb.setupHorizontalMetrics({".notdef": (400, 0), "l": (400, 100)})
-    fb.setupHorizontalHeader(ascent=1600, descent=-400)
-    fb.setupNameTable({"familyName": "T", "styleName": "Regular"})
-    fb.setupOS2()
-    fb.setupPost()
-    path = tmp_path / "t.ttf"
-    fb.font.save(path)
-    before = path.read_bytes()
-    r = run("--ppem", "14.67", path)
-    assert r.returncode == 0 and "left as it is" in r.stdout, r.stdout + r.stderr
-    assert path.read_bytes() == before
-
-
 def test_seac_glyph_is_kept_and_does_not_stop_the_step(tmp_path):
     path = make(tmp_path / "t.otf")
     font = TTFont(path, recalcBBoxes=False)
@@ -315,6 +296,18 @@ def test_the_summary_of_choices_names_the_step():
     assert "darkening drawn in" in text, text
 
 
+def test_advice_keeps_the_hinting_snippet_off_for_a_baked_font():
+    """Apps that obey hintmedium and those that do not would draw differently."""
+    from fonttune import advice
+    from fonttune.cli import DEFAULTS
+    state = {"firefox": {}, "chromium_flag_files": [], "gtk": {}, "rendering": "automatic"}
+    cfg = {**DEFAULTS, "hint": "natural", "bake_darkening": "auto"}
+    for hs in ("slight", "medium"):
+        text = advice.render(cfg, hs=hs, state=state)
+        assert "leave the package's 80-<package>.conf off" in " ".join(text.split()), text
+        assert "ln -s /usr/share/fontconfig/conf.avail/80" not in text and "font-hinting" not in text, text
+
+
 def test_cli_runs_the_step_and_checks_its_value(tmp_path):
     font = make(tmp_path / "t.otf")
     base = [sys.executable, str(BIN), "run", "--no-config", "-o", str(tmp_path / "out")]
@@ -335,7 +328,7 @@ def test_cli_runs_the_step_and_checks_its_value(tmp_path):
     assert r.returncode != 0 and "bake_darkening" in r.stderr
 
 
-def test_configure_asks_about_cff_fonts_only(monkeypatch, capsys):
+def test_configure_asks_about_darkening(monkeypatch, capsys):
     from fonttune import prompts
     from fonttune.cli import DEFAULTS
     asked = {}
@@ -355,9 +348,11 @@ def test_configure_asks_about_cff_fonts_only(monkeypatch, capsys):
     assert cfg["bake_darkening"] == "auto" and "Chromium" in asked["bake_darkening"]
     assert "where stem darkening is on" in offered["bake_darkening"][0][1]
     assert cfg["bake_all_sizes"] is False and "every size" in asked["bake_all_sizes"]
+    assert [v for v, _ in offered["bake_darkening"]][:3] == ["", "auto", "none"]
     asked.clear()
-    prompts.ask_config(DEFAULTS, {**facts, "cff": False})
-    assert "bake_darkening" not in asked and "[bake_darkening] skipped" in capsys.readouterr().out
+    cfg = prompts.ask_config(DEFAULTS, {**facts, "cff": False})          # TrueType: asked too
+    assert cfg["bake_darkening"] == "auto" and "bake_all_sizes" not in asked, asked
+    asked.clear()
     cfg = prompts.ask_config({**DEFAULTS, "bake_darkening": "auto"}, {**facts, "freetype": False})
     assert "bake_darkening" not in asked and cfg["bake_darkening"] == ""
     assert "needs python-freetype-py" in capsys.readouterr().out
@@ -414,3 +409,159 @@ def test_a_curve_that_never_stops_darkening_leaves_the_font_alone(tmp_path):
                                        "cff:darkening-parameters=500,500,1000,400,1667,350,2333,300"})
     assert r.returncode == 0 and "left as it is" in r.stdout and "y4" in r.stdout, r.stdout + r.stderr
     assert path.read_bytes() == before
+
+
+# --- TrueType: the autofitter darkens them; a large unitsPerEm keeps it from doing so ---------
+
+def make_ttf(path, upm=2000, wide=False, bytecode=False):
+    def glyph(draw):
+        pen = TTGlyphPen(None)
+        draw(Cu2QuPen(pen, 1.0, reverse_direction=True))
+        return pen.glyph()
+
+    def accented():
+        pen = TTGlyphPen({"l": None, "dot": None})
+        pen.addComponent("l", (1, 0, 0, 1, 0, 0))
+        pen.addComponent("dot", (1, 0, 0, 1, 0, 0))
+        return pen.glyph()
+    glyphs = {".notdef": TTGlyphPen(None).glyph(), "dot": glyph(lambda p: rect(p, 100, 1520, 260, 1660)),
+              **{c: glyph(draw) for c, (draw, _) in GLYPHS.items()}, "lacute": accented()}
+    if wide:
+        glyphs["dash"] = glyph(lambda p: rect(p, 0, 500, 5000, 660))     # 8 x 5000 > 32767
+    order = list(glyphs)
+    fb = FontBuilder(upm, isTTF=True)
+    fb.setupGlyphOrder(order)
+    cmap = {**{ord(c): c for c in GLYPHS}, 0x13a: "lacute"}
+    if wide:
+        cmap[0x2014] = "dash"
+    fb.setupCharacterMap(cmap)
+    fb.setupGlyf(glyphs)
+    fb.setupHorizontalMetrics({g: (1100, getattr(fb.font["glyf"][g], "xMin", 0)) for g in order})
+    fb.setupHorizontalHeader(ascent=1700, descent=-400)
+    fb.setupNameTable({"familyName": "T", "styleName": "Regular"})
+    fb.setupOS2()
+    fb.setupPost()
+    if bytecode:
+        from fontTools.ttLib import newTable
+        from fontTools.ttLib.tables.ttProgram import Program
+        prep = newTable("prep")
+        prep.program = Program()
+        prep.program.fromBytecode(bytes([0xB8, 0x01, 0xFF, 0x85]))
+        fb.font["prep"] = prep
+    fb.font.save(path)
+    return path
+
+
+def box(path, glyph):
+    """(xMin, yMin, xMax, yMax) and the advance, in units of 1/2000 em."""
+    font = TTFont(path)
+    k = 2000 / font["head"].unitsPerEm
+    pen = BoundsPen(font.getGlyphSet())
+    font.getGlyphSet()[glyph].draw(pen)
+    return tuple(v * k for v in pen.bounds), font["hmtx"][glyph][0] * k
+
+
+def baked_ttf(tmp_path, *args, **kwargs):
+    original = make_ttf(tmp_path / "original.ttf", **kwargs)
+    copy = Path(shutil.copy(original, tmp_path / "baked.ttf"))
+    r = run("--ppem", "14.67", *args, copy)
+    assert r.returncode == 0, r.stderr
+    return str(original), str(copy), r.stdout
+
+
+def test_baked_truetype_looks_like_the_darkened_original_with_or_without_darkening(tmp_path):
+    original, copy, output = baked_ttf(tmp_path)
+    assert TTFont(copy)["head"].unitsPerEm == 16000 and "wider" in output, output
+    with darken.renderer(None) as plain, darken.renderer(STOCK) as dark:
+        target = dark.ink(original, 14.67, TEXT)
+        assert plain.ink(original, 14.67, TEXT) < 0.95 * target
+        for name, renderer in (("Chromium, no darkening", plain), ("GTK and Firefox", dark)):
+            assert renderer.ink(copy, 14.67, TEXT) == pytest.approx(target, rel=0.04), name
+
+
+def test_baked_truetype_keeps_heights_and_advances_composites_included(tmp_path):
+    original, copy, _ = baked_ttf(tmp_path)
+    grown = {}
+    for glyph in (*GLYPHS, "lacute"):
+        (x0, y0, x1, y1), width = box(original, glyph)
+        (a0, b0, a1, b1), new_width = box(copy, glyph)
+        assert (b0, b1, new_width) == (y0, y1, width), glyph
+        assert abs((a0 + a1) - (x0 + x1)) <= 2, glyph
+        grown[glyph] = (a1 - a0) - (x1 - x0)
+    assert min(grown.values()) > 5 and max(grown.values()) - min(grown.values()) <= 2, grown
+
+
+def test_truetype_none_only_switches_darkening_off(tmp_path):
+    original, copy, output = baked_ttf(tmp_path, "--no-weight")
+    assert TTFont(copy)["head"].unitsPerEm == 16000 and "wider" not in output, output
+    assert all(box(copy, g) == box(original, g) for g in (*GLYPHS, "lacute"))
+    with darken.renderer(None) as plain, darken.renderer(STOCK) as dark:
+        assert dark.ink(copy, 14.67, TEXT) == pytest.approx(plain.ink(copy, 14.67, TEXT), rel=0.02)
+
+
+def test_cff_none_only_switches_darkening_off(tmp_path):
+    original = make(tmp_path / "original.otf")
+    copy = str(shutil.copy(original, tmp_path / "none.otf"))
+    r = run("--ppem", "14.67", "--no-weight", copy)
+    assert r.returncode == 0 and "wider" not in r.stdout, r.stdout + r.stderr
+    assert all(outline(copy, g)[:2] == outline(original, g)[:2] for g in GLYPHS)
+    assert TTFont(copy)["CFF "].cff[0].Private.StdVW == 2000
+
+
+def test_second_run_on_a_baked_truetype_changes_nothing(tmp_path):
+    _, copy, _ = baked_ttf(tmp_path)
+    before = Path(copy).read_bytes()
+    r = run("--ppem", "14.67", copy)
+    assert r.returncode == 0 and "already" in r.stdout, r.stdout
+    assert Path(copy).read_bytes() == before
+
+
+def test_bytecode_is_only_dropped_when_the_font_is_hinted_again(tmp_path):
+    path = make_ttf(tmp_path / "t.ttf", bytecode=True)
+    before = path.read_bytes()
+    r = run("--ppem", "14.67", path)
+    assert r.returncode == 0 and "hint step" in r.stdout and path.read_bytes() == before, r.stdout
+    r = run("--ppem", "14.67", "--hint-follows", path)
+    font = TTFont(path)
+    assert r.returncode == 0 and font["head"].unitsPerEm == 16000 and "prep" not in font, r.stdout
+
+
+def test_a_glyph_too_wide_for_16000_units_scales_the_font_as_far_as_it_fits(tmp_path):
+    original, copy, output = baked_ttf(tmp_path, wide=True)
+    upm = TTFont(copy)["head"].unitsPerEm
+    assert 8000 < upm < 16000 and "too large" in output, output
+
+
+def test_a_positioning_value_too_large_for_16000_units_scales_the_font_as_far_as_it_fits(tmp_path):
+    """Anchors and kerns are 16-bit too, and can reach beyond the glyph boxes."""
+    from fontTools.feaLib.builder import addOpenTypeFeaturesFromString
+    path = make_ttf(tmp_path / "t.ttf")
+    font = TTFont(path)
+    addOpenTypeFeaturesFromString(font, "feature kern { pos l o -5000; } kern;")     # x 8 = -40000
+    font.save(path)
+    r = run("--ppem", "14.67", path)
+    assert r.returncode == 0 and "wider" in r.stdout and "too large" in r.stdout, r.stdout + r.stderr
+    assert 4000 < TTFont(path)["head"].unitsPerEm < 16000
+
+
+def test_a_truetype_font_that_is_not_darkened_is_left_alone(tmp_path):
+    path = make_ttf(tmp_path / "t.ttf")
+    before = path.read_bytes()
+    r = run("--ppem", "60", path)                  # stems of 4.8 px: beyond the darkening curve
+    assert r.returncode == 0 and "left as it is" in r.stdout and path.read_bytes() == before, r.stdout
+
+
+def test_darken_refuses_a_truetype_font_darkening_cannot_reach(tmp_path):
+    _, copy, _ = baked_ttf(tmp_path)
+    r = fonttune_cli("darken", "--ppem", "14.67", copy)
+    assert r.returncode == 2 and "baked in" in r.stderr, r.stdout + r.stderr
+
+
+@pytest.mark.skipif(not shutil.which("ttfautohint"), reason="needs ttfautohint")
+def test_the_pipeline_converts_rescales_and_hints(tmp_path):
+    font = make(tmp_path / "t.otf")
+    r = fonttune_cli("run", "--no-config", "--otf2ttf", "--hint", "natural", "--bake-darkening", "14.67",
+                     "-o", tmp_path / "out", font)
+    assert r.returncode == 0, r.stdout + r.stderr
+    built = TTFont(tmp_path / "out" / "t.ttf")
+    assert built["head"].unitsPerEm == 16000 and "fpgm" in built and "wider" in r.stdout, r.stdout

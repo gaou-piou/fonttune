@@ -34,7 +34,7 @@ STEPS = [
     ("otf2ttf", "convert CFF outlines to TrueType (cu2qu); FreeType then autohints them"),
     ("overlaps", "merge the contours of glyphs flagged as overlapping (static TrueType) and clear the flag"),
     ("feature_cmap", "encode the alternates the baked features substitute, so they are hinted like letters"),
-    ("bake_darkening", "draw FreeType's stem darkening into CFF outlines, so programs that never "
+    ("bake_darkening", "draw FreeType's stem darkening into the outlines, so programs that never "
                        "darken (Chromium) show the same weight"),
     ("even_spacing", "class-kerning GPOS lookup that evens out letter pairs"),
     ("pixel_grid", "round advances and kerning to whole pixels at one ppem"),
@@ -219,8 +219,8 @@ def validate(cfg):
     if cfg["pixel_grid"] and not re.fullmatch(r"auto|\d+(\.\d+)?", str(cfg["pixel_grid"])):
         die("pixel_grid must be empty, auto or a size in ppem")
     size = str(cfg["bake_darkening"])
-    if size and size != "auto" and not (re.fullmatch(r"\d+(\.\d+)?", size) and 4 <= float(size) < 1000):
-        die(f"bake_darkening must be empty, auto or a size in px (4 to 1000), not {size!r}")
+    if size not in ("", "auto", "none") and not (re.fullmatch(r"\d+(\.\d+)?", size) and 4 <= float(size) < 1000):
+        die(f"bake_darkening must be empty, auto, none or a size in px (4 to 1000), not {size!r}")
     for k in ("even_strength", "even_depth", "even_max", "even_min"):
         if str(cfg[k]) != "auto" and not re.fullmatch(r"\d+(\.\d+)?", str(cfg[k])):
             die(f"{k} must be auto or a number")
@@ -426,8 +426,10 @@ def run(cfg, ns, fonts, out, dry):
                 py("feature_cmap", *args, *ttfs)
         elif step == "bake_darkening":
             size = str(cfg["bake_darkening"])
-            py("bake_darkening", "--ppem", auto_ppem() if size == "auto" else size,
-               *(["--all-sizes"] if cfg["bake_all_sizes"] else []), *ttfs)
+            flags = [*(["--all-sizes"] if cfg["bake_all_sizes"] else []),
+                     *(["--no-weight"] if size == "none" else []),
+                     *(["--hint-follows"] if "hint" in plan else [])]
+            py("bake_darkening", "--ppem", auto_ppem() if size in ("auto", "none") else size, *flags, *ttfs)
         elif step == "even_spacing":
             d = step_dir("even")
             args = ["--ppem", cfg["ppem"]]
@@ -592,8 +594,8 @@ def main(argv=None):
                        "each family at the size GNOME uses it: interface, document or "
                        "monospace font) or a size in pt to bake")
         p.add_argument("--bake-darkening", dest="bake_darkening",
-                       help="CFF fonts: draw FreeType's stem darkening into the outlines, at 'auto' "
-                            "(the GNOME interface size) or a size in px")
+                       help="draw FreeType's stem darkening into the outlines, at 'auto' (the GNOME "
+                            "interface size) or a size in px; 'none' only switches darkening off")
         p.add_argument("--bake-all-sizes", dest="bake_all_sizes", action="store_true", default=None,
                        help="with --bake-darkening: the same x-height and capitals with and without "
                             "darkening at every size from 11 to 32 px")

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Draw FreeType's stem darkening into CFF outlines, so every program shows the same weight.
+"""Draw FreeType's stem darkening into the outlines, so every program shows the same weight.
 
 The problem
 -----------
@@ -26,16 +26,34 @@ What this does, per CFF font
 Heights, advance widths and horizontal hints stay. Only what a font can decide
 is covered: subpixel or grayscale antialiasing and the pixel size stay the
 program's choice. Darkening fades out at large sizes, the drawn weight does not:
-headings come out bolder than before. TrueType and CFF2 fonts are left as they
-are.
+headings come out bolder than before. CFF2 fonts are left as they are.
 
-Usage:  bake_darkening.py --ppem 14.67 [--all-sizes] FONT...   (edited in place)
+What this does, per TrueType font
+---------------------------------
+FreeType's autohinter darkens TrueType fonts, and no table of the font can stop
+it. But FreeType 2.15 computes the amount in pixels and applies it in font units,
+so its strength is 64 x ppem / unitsPerEm of what was meant: at 14.67 px about
+half at 2000 units per em, next to nothing at 16000. So the font is rescaled to
+16000 units per em (less if its glyphs would not fit), and its stems are widened
+like the CFF ones. A FreeType that corrects this would darken the font again.
+
+Rescaling drops TrueType instructions: a font that has them is changed only when
+the hint step follows (--hint-follows). No weight can be drawn into a variable
+font. TrueType heights need no BlueScale.
+
+--no-weight only switches darkening off: every program then draws as thin as
+Chromium does.
+
+Usage:  bake_darkening.py --ppem 14.67 [--all-sizes] [--no-weight] [--hint-follows] FONT...
+        (edited in place)
 """
 import argparse
 import ctypes
+import io
 import math
 import os
 import re
+import struct
 import sys
 import tempfile
 from pathlib import Path
@@ -44,6 +62,7 @@ from fontTools.misc.psCharStrings import T2CharString, T2OutlineExtractor
 from fontTools.pens.boundsPen import BoundsPen
 from fontTools.subset import Options, Subsetter
 from fontTools.ttLib import TTFont
+from fontTools.ttLib.scaleUpem import scale_upem
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from freetype.ft_enums import FT_LOAD_RENDER  # noqa: E402
@@ -59,6 +78,8 @@ SAMPLE = ("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
 SAMPLE_SIZE = 80
 SIZES = range(11, 33)     # px: where --all-sizes keeps the heights
 SUPPRESS_UP_TO = 24       # px: below it round letters stay level with flat ones
+TARGET_UPM = 16000        # TrueType: where the autohinter's darkening all but vanishes
+IMMUNE_UPM = 8000         # TrueType: a font this fine is not darkened by more than about 2%
 
 
 # --- charstrings -------------------------------------------------------------
@@ -188,7 +209,7 @@ def against_the_outline(contours):
     return flip
 
 
-def emboldened(lib, contours, amount):
+def emboldened(lib, contours, amount, off_tag=2):
     """contours ([[(x, y, on curve)]], font units) with vertical stems amount wider and the
     same centre, by FreeType's own emboldening."""
     flip = against_the_outline(contours)
@@ -197,7 +218,7 @@ def emboldened(lib, contours, amount):
     if not points:
         return []
     vectors = (FT_Vector * len(points))(*((round(x * 64), round(y * 64)) for x, y, _ in points))
-    tags = (ctypes.c_ubyte * len(points))(*(1 if on else 2 for _, _, on in points))
+    tags = (ctypes.c_ubyte * len(points))(*(1 if on else off_tag for _, _, on in points))
     ends, total = [], 0
     for c in turned:
         total += len(c)
@@ -243,9 +264,9 @@ def widen(lib, strings, name, amount):
 
 # --- how much ----------------------------------------------------------------
 
-def stock_curve():
+def stock_curve(driver="cff"):
     """The darkening curve the desktop uses: FREETYPE_PROPERTIES, else FreeType's."""
-    m = re.search(r"cff:darkening-parameters=([\d,]+)", os.environ.get("FREETYPE_PROPERTIES", ""))
+    m = re.search(driver + r":darkening-parameters=([\d,]+)", os.environ.get("FREETYPE_PROPERTIES", ""))
     values = [int(v) for v in m.group(1).split(",") if v] if m else []
     return values if len(values) == 8 else STOCK
 
@@ -381,13 +402,108 @@ def add_ft_calls(r):
     r.lib.FT_Render_Glyph.argtypes = [FT_GlyphSlot, ctypes.c_int]
 
 
-def bake(path, ppem, dark, plain, all_sizes=False):
+def has_instructions(font):
+    glyf = font["glyf"]
+    return "fpgm" in font or "prep" in font or any(
+        getattr(glyf[name], "program", None) and glyf[name].program.getBytecode() for name in glyf.keys())
+
+
+def drop_instructions(font):
+    """Instructions are written for one unitsPerEm: ttfautohint writes new ones."""
+    for name in font["glyf"].keys():
+        font["glyf"][name].removeHinting()
+    for table in ("fpgm", "prep", "cvt ", "cvar", "hdmx", "LTSH", "VDMX", "TTFA"):
+        if table in font:
+            del font[table]
+
+
+def fitting_upm(font):
+    """TARGET_UPM, or what the largest glyph or metric leaves room for in 16-bit coordinates."""
+    head, hhea = font["head"], font["hhea"]
+    extent = max(abs(head.xMin), abs(head.xMax), abs(head.yMin), abs(head.yMax), abs(hhea.ascent),
+                 abs(hhea.descent), max(advance for advance, _ in font["hmtx"].metrics.values()) / 2)
+    upm = head.unitsPerEm
+    return min(TARGET_UPM, int(upm * 32000 / extent)) if extent else TARGET_UPM
+
+
+def rescaled(path, upm, lowest):
+    """-> (the font without instructions at upm units per em, or less where a value would not
+    fit 16 bits (GPOS anchors and kerns can reach beyond the glyphs), its units per em);
+    None when no scale above lowest can be written."""
+    while upm >= lowest:
+        font = TTFont(path)
+        drop_instructions(font)
+        try:
+            scale_upem(font, upm)
+            font.save(io.BytesIO())
+        except (struct.error, AssertionError, OverflowError, ValueError):
+            upm = int(upm * 0.8)
+            continue
+        return font, upm
+    return None
+
+
+def widen_truetype(lib, font, amount):
+    """Widen the stems of every simple glyph; composites are made of them."""
+    glyf = font["glyf"]
+    for name in glyf.keys():
+        glyph = glyf[name]
+        if glyph.numberOfContours <= 0:
+            continue
+        contours, start = [], 0
+        for end in glyph.endPtsOfContours:
+            contours.append([(*glyph.coordinates[i], bool(glyph.flags[i] & 1)) for i in range(start, end + 1)])
+            start = end + 1
+        for i, point in enumerate(emboldened(lib, contours, amount, off_tag=0)):
+            glyph.coordinates[i] = point
+    for name, (advance, _) in list(font["hmtx"].metrics.items()):
+        glyf[name].recalcBounds(glyf)
+        font["hmtx"].metrics[name] = (advance, getattr(glyf[name], "xMin", 0))
+
+
+def bake_truetype(path, font, ppem, dark, plain, weight, hint_follows):
+    upm = font["head"].unitsPerEm
+    if upm >= IMMUNE_UPM:
+        return f"already darkening-proof ({upm} units per em), left as it is"
+    variable = "fvar" in font
+    if variable and weight:
+        return ("a variable TrueType font: no weight can be drawn into it (only darkening switched "
+                "off, with --no-weight), left as it is")
+    if has_instructions(font) and (variable or not hint_follows):
+        return ("has TrueType hints, which rescaling would break: turn the hint step on so that it "
+                "is hinted again, left as it is")
+    found = rescaled(path, fitting_upm(font), 2 * upm)
+    if not found:
+        return "cannot be rescaled (a value would not fit, or a table is broken), left as it is"
+    font, new = found
+    line = f"units per em {upm} -> {new}, so FreeType's darkening barely reaches it"
+    if new < TARGET_UPM:
+        line += f" (some values are too large for {TARGET_UPM})"
+    if not weight:
+        font.save(path)
+        return line + "; no weight added"
+    order = font.getGlyphOrder()
+    with tempfile.TemporaryDirectory() as tmp:
+        prepared = os.path.join(tmp, "prepared.ttf")
+        font.save(prepared)
+        amount = amount_for(dark, plain, path, prepared, ppem, sample(font, order), new)
+    if amount < 1:
+        return f"FreeType does not thicken this font at {ppem:g} px, left as it is"
+    widen_truetype(plain.lib, font, amount)
+    font.save(path)
+    return line + f"; stems {amount:.0f} units wider (FreeType's darkening at {ppem:g} px)"
+
+
+def bake(path, ppem, dark, plain, all_sizes=False, weight=True, hint_follows=False):
     """-> the line to report; the font is rewritten in place when it changes."""
     font = TTFont(path)
     if "CFF2" in font:
         return "a variable CFF2 font, left as it is"
+    if "glyf" in font:
+        return bake_truetype(path, font, ppem, dark["autofitter"], plain, weight, hint_follows)
     if "CFF " not in font:
-        return "not a CFF font, left as it is (only CFF fonts can turn darkening off)"
+        return "no outlines to change, left as it is"
+    dark = dark["cff"]
     if stock_curve()[7] > 0:
         return ("the darkening curve still darkens wide stems (y4 > 0), so no font can switch it "
                 "off: left as it is")
@@ -413,18 +529,18 @@ def bake(path, ppem, dark, plain, all_sizes=False):
         for snap in ("StemSnapH", "StemSnapV"):
             private.rawDict.pop(snap, None)
             private.__dict__.pop(snap, None)
-    with tempfile.TemporaryDirectory() as tmp:
-        prepared = os.path.join(tmp, "prepared.otf")
-        font.save(prepared)
-        amounts = [amount_for(dark, plain, path, prepared, ppem, sample(font, names), upm)
-                   for _, names in todo]
-    if max(amounts) < 1:
-        return f"FreeType does not thicken this font at {ppem:g} px, left as it is"
-
-    kept = 0
-    for (_, names), amount in zip(todo, amounts):
-        for name in names:
-            kept += not widen(plain.lib, strings, name, amount)
+    amounts, kept = [], 0
+    if weight:
+        with tempfile.TemporaryDirectory() as tmp:
+            prepared = os.path.join(tmp, "prepared.otf")
+            font.save(prepared)
+            amounts = [amount_for(dark, plain, path, prepared, ppem, sample(font, names), upm)
+                       for _, names in todo]
+        if max(amounts) < 1:
+            return f"FreeType does not thicken this font at {ppem:g} px, left as it is"
+        for (_, names), amount in zip(todo, amounts):
+            for name in names:
+                kept += not widen(plain.lib, strings, name, amount)
     glyphs = font.getGlyphSet()
     for name, (advance, lsb) in list(font["hmtx"].metrics.items()):
         pen = BoundsPen(glyphs)
@@ -434,7 +550,8 @@ def bake(path, ppem, dark, plain, all_sizes=False):
     font.save(path)
 
     shown = "/".join(f"{a:.0f}" for a in sorted({round(a) for a in amounts}))
-    line = f"stems {shown} units wider (FreeType's darkening at {ppem:g} px), vertical-stem darkening off for this font"
+    line = (f"stems {shown} units wider (FreeType's darkening at {ppem:g} px)" if weight else "no weight added")
+    line += ", vertical-stem darkening off for this font"
     with tempfile.TemporaryDirectory() as tmp:
         matched = match_heights(dark, plain, path, ppem, SIZES if all_sizes else [],
                                 tmp)
@@ -454,16 +571,23 @@ def main():
     ap.add_argument("fonts", nargs="+")
     ap.add_argument("--ppem", type=float, required=True, help="size whose darkening is drawn in")
     ap.add_argument("--all-sizes", action="store_true",
-                    help="same x-height and capitals with and without darkening from 11 to 32 px")
+                    help="CFF: same x-height and capitals with and without darkening from 11 to 32 px")
+    ap.add_argument("--no-weight", dest="weight", action="store_false",
+                    help="only switch darkening off; draw no weight in")
+    ap.add_argument("--hint-follows", action="store_true",
+                    help="TrueType instructions may be dropped: the font is hinted afterwards")
     a = ap.parse_args()
     if not (math.isfinite(a.ppem) and 4 <= a.ppem < 1000):
         ap.error("--ppem must be a size between 4 and 1000 px")
 
-    with renderer(stock_curve()) as dark, renderer(None) as plain:
-        add_ft_calls(dark)
-        add_ft_calls(plain)
+    with (renderer(stock_curve("cff")) as cff, renderer(stock_curve("autofitter")) as autofitter,
+          renderer(None) as plain):
+        dark = {"cff": cff, "autofitter": autofitter}
+        for r in (cff, autofitter, plain):
+            add_ft_calls(r)
         for path in a.fonts:
-            print(f"  {os.path.basename(path)}: {bake(path, a.ppem, dark, plain, a.all_sizes)}")
+            line = bake(path, a.ppem, dark, plain, a.all_sizes, a.weight, a.hint_follows)
+            print(f"  {os.path.basename(path)}: {line}")
 
 
 if __name__ == "__main__":

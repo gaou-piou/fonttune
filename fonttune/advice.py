@@ -93,7 +93,10 @@ def advice(cfg, hs=None, has_trak=True, state=None):
     grid = _on(cfg["pixel_grid"])
     rendering = st.get("rendering") or "automatic"
     manual = rendering == "manual"
-    if _on(cfg["hint"]):
+    if _on(cfg["hint"]) and cfg.get("bake_darkening"):
+        add("system", "bake_darkening is on: leave the package's 80-<package>.conf off; apps that obey "
+                      "its hintmedium and apps that do not (GTK4) would draw the font differently")
+    elif _on(cfg["hint"]):
         if hs in ("slight", "none"):
             add("system", f"hint is on but the desktop uses '{hs}': FreeType ignores the bytecode. "
                           "Enable it for these fonts: sudo ln -s "

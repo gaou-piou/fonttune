@@ -309,31 +309,31 @@ def ask_config(cfg, facts, skip=()):
     elif offer and not hint_asked:   # variable or unhintable fonts: hintnone is still possible
         cfg["nohint"] = yesno("nohint", _nohint_text(facts.get("slight_xheight")),
                               bool(cfg["nohint"]))
-    if (not facts.get("cff", True) or cfg["otf2ttf"] or cfg["hint"]) and ask("bake_darkening"):
-        skipped("bake_darkening", "only CFF (PostScript) outlines can turn darkening off for themselves")
-        cfg["bake_darkening"] = ""
-    elif not facts.get("freetype", True) and ask("bake_darkening"):
+    truetype = not facts.get("cff", True) or cfg["otf2ttf"] or cfg["hint"]
+    if not facts.get("freetype", True) and ask("bake_darkening"):
         skipped("bake_darkening", "measuring needs python-freetype-py (install it and ask again)")
         cfg["bake_darkening"] = ""
     elif ask("bake_darkening"):
         cur = str(cfg["bake_darkening"] or "")
         opts = [("", "no: where stem darkening is on, GTK and Firefox look bolder than Chromium"),
                 ("auto", f"yes, at the GNOME interface size ({auto_ppem():g} px now)"),
+                ("none", "only switch darkening off: every program as thin as Chromium"),
                 ("custom", "yes, at a size you type in px")]
         if cur not in [v for v, _ in opts]:
-            opts.insert(2, (cur, f"yes, at {cur} px (the current setting)"))
+            opts.insert(3, (cur, f"yes, at {cur} px (the current setting)"))
         cfg["bake_darkening"] = choice("bake_darkening", (
             "Draw FreeType's stem darkening into the outlines, so every program shows the same "
             "weight?"
             "\n\nGTK and Firefox can thicken thin stems (FREETYPE_PROPERTIES). Chromium and "
             "Electron never do, so the same font looks thinner there. This widens the vertical "
-            "stems by what FreeType adds at one size, tells FreeType not to darken them again, and "
-            "lowers BlueScale where Chromium's whole-pixel size would make the letters taller. "
-            "Heights and spacing stay. At large sizes text comes out bolder than now, where "
+            "stems by what FreeType adds at one size and keeps it from adding it again: a CFF "
+            "font declares a huge stem width and gets a lower BlueScale; a TrueType font is "
+            "rescaled to 16000 units per em, which FreeType 2.15 barely darkens (a later FreeType "
+            "may). Heights and spacing stay. At large sizes text comes out bolder than now, where "
             "darkening fades out."), opts, cur)
         if cfg["bake_darkening"] == "custom":
             cfg["bake_darkening"] = number("bake_darkening", "size in px")
-    if cfg["bake_darkening"] and ask("bake_all_sizes"):
+    if cfg["bake_darkening"] and not truetype and ask("bake_all_sizes"):
         cfg["bake_all_sizes"] = yesno("bake_all_sizes", (
             "Keep the same letter heights with and without darkening at every size from 11 to 32 px, "
             "not only at the baked size?"
