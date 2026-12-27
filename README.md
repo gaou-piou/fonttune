@@ -104,7 +104,8 @@ never stops the build. xheight and darken need python-freetype-py; without it
 `configure` skips them and says why.
 
 Repository: `git@github.com:gaou-piou/fonttune.git`
-(PKGBUILDs use `https://github.com/gaou-piou/fonttune.git#tag=vX.Y.Z`).
+(PKGBUILDs build with the latest `main` and do not depend on a fonttune version, so a
+change to the command line or to a step must keep existing PKGBUILDs working).
 
 Local testing from a PKGBUILD: `FONTTUNE_DEV=true makepkg -f` (also 1/yes/on). The
 `*-hinted` PKGBUILD then copies a local fonttune working tree, uncommitted edits included,
