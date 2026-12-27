@@ -996,3 +996,38 @@ def test_xheight_marks_the_size_the_family_is_used_at(tmp_path):
     assert "used at 12.5 pt = 16.6667 ppem: monospace font 'Adwaita Sans'" in r.stdout, r.stdout
     assert "12.5  16.67" in r.stdout and "clean <- now" in r.stdout
     assert "nohint" not in r.stdout                    # its own size is clean
+
+
+def test_monospace_fonts_are_not_offered_even_spacing(tmp_path, monkeypatch, capsys):
+    """Kerning between pairs would break the columns of a monospace."""
+    sys.path.insert(0, str(BIN.parent.parent))
+    from fontTools.fontBuilder import FontBuilder
+    from fontTools.pens.ttGlyphPen import TTGlyphPen
+
+    from fonttune import prompts
+    from fonttune.cli import DEFAULTS, facts
+
+    def font(path, fixed):
+        fb = FontBuilder(1000, isTTF=True)
+        fb.setupGlyphOrder([".notdef"])
+        fb.setupCharacterMap({})
+        fb.setupGlyf({".notdef": TTGlyphPen(None).glyph()})
+        fb.setupHorizontalMetrics({".notdef": (500, 0)})
+        fb.setupHorizontalHeader()
+        fb.setupNameTable({"familyName": "T", "styleName": "Regular"})
+        fb.setupOS2(usWeightClass=400)
+        fb.setupPost(isFixedPitch=fixed)
+        fb.save(path)
+        return str(path)
+
+    mono, prop = font(tmp_path / "mono.ttf", 1), font(tmp_path / "prop.ttf", 0)
+    assert facts([mono])["mono"] and not facts([prop])["mono"] and not facts([mono, prop])["mono"]
+    asked = []
+    monkeypatch.setattr(prompts, "choice", lambda k, *a: asked.append(k) or a[-1])
+    monkeypatch.setattr(prompts, "yesno", lambda k, *a: asked.append(k) or a[-1])
+    monkeypatch.setattr(prompts, "hintstyle", lambda: "slight")
+    cfg = prompts.ask_config({**DEFAULTS, "even_spacing": "all"}, facts([mono]))
+    assert "even_spacing" not in asked and cfg["even_spacing"] == ""
+    assert "[even_spacing] skipped" in capsys.readouterr().out
+    prompts.ask_config(DEFAULTS, facts([prop]))
+    assert "even_spacing" in asked

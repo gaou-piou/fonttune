@@ -234,7 +234,10 @@ def ask_config(cfg, facts, skip=()):
         cfg["pixel_grid"] = {"off": ""}.get(g, g)
         if g == "custom":
             cfg["pixel_grid"] = number("pixel_grid", "ppem")
-    if cfg["pixel_grid"] and ask("even_spacing"):
+    if facts.get("mono") and ask("even_spacing"):
+        skipped("even_spacing", "monospace fonts: kerning between pairs would break the columns")
+        cfg["even_spacing"] = ""
+    elif cfg["pixel_grid"] and ask("even_spacing"):
         print("\n[even_spacing] skipped: the pixel grid is on and would round its small kerns "
               "to zero (answer 'no' to pixel_grid to get even spacing)")
         cfg["even_spacing"] = ""

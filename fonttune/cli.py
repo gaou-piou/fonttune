@@ -137,13 +137,14 @@ def facts(fonts):
     from .steps.fix_weights import target
     from .steps.expose_alts import plan
     trak, gridable, hintable, variable, cff, weights = False, True, True, False, False, False
-    overlaps = 0
+    overlaps, pitches = 0, []
     for f in fonts:
         try:
             t = TTFont(f, lazy=True)
         except Exception:  # noqa: BLE001
             continue
         trak |= "trak" in t
+        pitches.append("post" in t and bool(t["post"].isFixedPitch))
         outlines = "glyf" in t or "CFF " in t
         variable |= "fvar" in t
         cff |= "CFF " in t or "CFF2" in t
@@ -171,7 +172,7 @@ def facts(fonts):
     except ImportError:
         ft = False
     return {"trak": trak, "trak_usage": trak_usage(fonts) if trak else [], "gridable": gridable,
-            "hintable": hintable, "variable": variable, "cff": cff, "overlaps": overlaps, "weights": weights, "alts": alts, "freetype": ft,
+            "hintable": hintable, "variable": variable, "cff": cff, "overlaps": overlaps, "weights": weights, "mono": bool(pitches) and all(pitches), "alts": alts, "freetype": ft,
             "fontbakery": bool(shutil.which("fontbakery")),
             "slight_xheight": slight_xheight(fonts) if ft else None}
 
