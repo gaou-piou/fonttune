@@ -24,9 +24,9 @@ def auto_ppem():
 
 
 def _font_name_pt():
-    """Size in GNOME's font-name ('Inter 11' -> 11.0), None when unreadable."""
-    m = re.match(r"^'.* (\d+(?:\.\d+)?)'$", _gsettings("font-name"))
-    return float(m.group(1)) if m else None
+    """Size in GNOME's font-name ('Inter 11 @opsz=11' -> 11.0), None when unreadable."""
+    f = parse_font(_gsettings("font-name"))
+    return f[1] if f else None
 
 
 def text_scale():

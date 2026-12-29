@@ -1281,3 +1281,15 @@ def test_alts_skips_what_a_class_based_context_already_reaches(tmp_path, monkeyp
     font.save(path)
 
     assert scan(TTFont(path))[0] == {"b": ["b.alt"]}
+
+
+@pytest.mark.parametrize("value,size", [("Inter 11 @opsz=11", 11.0),
+                                        ("Inter Variable Medium 11 @wght=500", 11.0),
+                                        ("Sans Bold Italic 10.5 @wght=700,opsz=10.5", 10.5),
+                                        ("Cantarell, 11", 11.0)])
+def test_auto_sizes_read_font_names_with_variations(monkeypatch, value, size):
+    from fonttune import system
+    monkeypatch.setattr(system, "_gsettings",
+                        lambda key: f"'{value}'" if key == "font-name" else "1.0")
+    assert system.font_pt() == size and system.auto_pt() == size
+    assert system.auto_ppem() == round(size * 96 / 72, 4)
