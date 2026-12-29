@@ -208,6 +208,14 @@ def test_corrections_reach_every_script(tmp_path, fea):
     assert kern_of(out, "ab") == -10
 
 
+# --- members beyond Latin Extended-B -----------------------------------------
+
+def test_latin_extended_additional_follows_its_base_letter():
+    cmap = {cp: str(cp) for cp in (ord("o"), 0x1ECD, 0x1D00, 0x1E9C)}
+    groups = even_spacing.base_letters(cmap, "latin")["lower"]
+    assert groups == {ord("o"): [ord("o"), 0x1ECD]}
+
+
 # --- variable fonts ----------------------------------------------------------
 
 VAR = {"H": box(200, 700), "I": box(40, 700), "O": box(60, 700)}

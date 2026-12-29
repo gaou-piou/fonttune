@@ -45,7 +45,9 @@ def base_letters(cmap, script):
         d = unicodedata.normalize("NFD", ch)
         if unicodedata.decomposition(ch).startswith("<"): continue   # ligatures etc
         b = ord(d[0])
-        if script == "latin" and cp > 0x24F: continue
+        # beyond Latin Extended-B only accented forms join, under their base letter:
+        # phonetic and small-capital letters would shift the median as bases
+        if script == "latin" and cp > 0x24F and (b == cp or b > 0x24F): continue
         if b not in cmap or unicodedata.category(chr(b)) != cat: continue
         out["lower" if cat == "Ll" else "upper"].setdefault(b, []).append(cp)
     for k in out:   # base letter first, only keep groups whose base is itself a letter
