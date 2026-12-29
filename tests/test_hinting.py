@@ -228,3 +228,35 @@ def test_fontconfig_applies_the_rule_only_to_programs_not_listed(tmp_path):
     assert style("some-gtk-app") == "2"
     for prg in ("msedge", "vivaldi-bin", "Discord", "my-app"):
         assert style(prg) != "2", prg
+
+
+# ── x-height snapping exceptions: dots at full hinting ──
+def merged_dots(font, ppem):
+    from fonttune.darken import DOTTED, gaps
+    from fonttune.ftrender import Renderer
+
+    class Full(Renderer):
+        def glyphs(self, font, ppem, text):
+            return super().glyphs(font, ppem, text, "full")
+    with Full() as r:
+        return set(DOTTED) - gaps(r, str(font), ppem)
+
+
+@needs_ttfautohint
+def test_default_snapping_exceptions_keep_more_dots_apart(tmp_path):
+    pytest.importorskip("freetype")
+    src = Path("/usr/share/fonts/liberation/LiberationSans-Bold.ttf")
+    if not src.is_file():
+        pytest.skip("needs Liberation Sans Bold")
+
+    def hinted(name, *args):
+        out = tmp_path / name
+        shutil.copy(src, out)
+        subprocess.run([sys.executable, "-I", str(HINT), "balanced", str(out), *args], check=True)
+        return out
+    default, old, none = hinted("d.ttf"), hinted("o.ttf", "--xsnap", "10-13"), hinted("n.ttf", "--xsnap", "")
+    # 10 and 12 px are excepted (x-height as designed, and no more merged dots than without),
+    # 11 and 13 px are not (excepting them merges more)
+    assert len(merged_dots(default, 11)) < len(merged_dots(old, 11))
+    for ppem, same_as in ((10, old), (11, none), (12, old), (13, none)):
+        assert merged_dots(default, ppem) == merged_dots(same_as, ppem), ppem

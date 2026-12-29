@@ -25,8 +25,16 @@ PRESETS = {
     "light":    ("nnn", 12, 50, 0),   # HiDPI: < 12 px left alone
 }
 NO_STANDARD_CHAR = "No glyph for a standard character"
-# i/j dots and diaereses touch the letter at Bold/Heavy 10-13 px otherwise
-XSNAP_DEFAULT = "10-13"
+# Sizes where the x-height is not rounded to whole pixels (ttfautohint -X). Measured on 104 UI
+# fonts, full hinting, FreeType 2.15 (merged i/j dots, diaereses and punctuation at 10/11/12/13 px;
+# balanced preset):
+#   10-13   176 252 203 196   x-height off 3-5%
+#   none    223 208 219 173   x-height off 5-12%
+#   10, 12  176 208 203 173   x-height off 3-5% at 10 and 12, 5-6% at 11 and 13
+# Summed over 10-13 px, "10, 12" merges 5-12% fewer than "10-13" on these, on another 97 (other
+# weights, italics) and with sharp and natural. No fixed choice suits every font (with sharp, 12 px
+# alone merges fewer without its exception): --xsnap sets another.
+XSNAP_DEFAULT = "10, 12"
 
 
 def main():
