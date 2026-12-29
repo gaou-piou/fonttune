@@ -165,8 +165,8 @@ def variable(path, wght=(100, 400, 900), extra=(), feature_names=False, width=60
         for end, peak in ((lo, -1.0), (hi, 1.0)):
             if end == default:
                 continue
-            # bar units per wght step: 0.1; opsz (and any other axis) doubles it at the top
-            d = round((end - default) * 0.1) if tag == "wght" else (60 if peak > 0 else 0)
+            # bar units per wght step: 0.1; opsz (and any other axis) adds half again at the top
+            d = round((end - default) * 0.1) if tag == "wght" else (30 if peak > 0 else 0)
             deltas.setdefault("equal", []).append(TupleVariation(
                 {tag: (min(peak, 0), peak, max(peak, 0))},
                 [(0, 0), (0, d), (0, d), (0, 0), None, None, None, None]))
@@ -201,3 +201,39 @@ def test_statics_keep_the_names_features_point_at(tmp_path):
     # the axis names, which nothing references any more, are gone
     assert "Weight" not in [n.toUnicode() for n in font["name"].names if n.nameID >= 256]
     assert not font["name"].getDebugName(25)
+
+
+def bar_px(static, ppem=16):
+    from fontTools.ttLib import TTFont
+    g = TTFont(static)["glyf"]["equal"]
+    return (g.yMax - g.yMin) * ppem / 1000
+
+
+def test_regular_wght_auto_measures_the_pinned_design(tmp_path):
+    """opsz at its top makes the bars 30 units thicker: the weight that fits there is not
+    the one that fits at the default opsz."""
+    vf = variable(tmp_path / "v.ttf", extra=[("opsz", 8, 12, 32, "Optical")])
+    r, [static] = cut(tmp_path, vf, "--axis", "opsz=32", "--weights", "400",
+                      "--regular-wght", "auto", "--fit-tolerance", "0.05")
+    assert abs(bar_px(static) - round(bar_px(static))) <= 0.05, r.stdout
+
+
+def test_fit_weight_takes_axis_pins(tmp_path):
+    vf = variable(tmp_path / "v.ttf", extra=[("opsz", 8, 12, 32, "Optical")])
+    step = STEP.parent / "fit_weight.py"
+
+    def fit(*args):
+        r = subprocess.run([sys.executable, "-I", str(step), "--quiet", "--tolerance", "0.05",
+                            *args, str(vf)], capture_output=True, text=True)
+        assert r.returncode == 0, r.stdout + r.stderr
+        return int(r.stdout)
+
+    assert fit() != fit("--axis", "opsz=32")
+    assert fit("--axis", "opsz=99") == fit("--axis", "opsz=32")     # clamped, like statics
+
+
+def test_fit_weight_on_an_axis_starting_at_400(tmp_path):
+    vf = variable(tmp_path / "v.ttf", wght=(400, 400, 900))
+    r = subprocess.run([sys.executable, "-I", str(STEP.parent / "fit_weight.py"), str(vf)],
+                       capture_output=True, text=True)
+    assert "Traceback" not in r.stderr, r.stderr

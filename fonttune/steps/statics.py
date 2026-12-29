@@ -55,13 +55,13 @@ WIDTH_CLASS = {25: 1, 50: 1, 62.5: 2, 75: 3, 87.5: 4, 100: 5, 112.5: 6,
 FS_ITALIC, FS_BOLD, FS_REGULAR = 1 << 0, 1 << 5, 1 << 6
 
 
-def num(s):
+def num(s, prog="statics"):
     try:
         v = float(s)
     except ValueError:
         v = math.nan
     if not math.isfinite(v):
-        sys.exit(f"statics: not a number: {s!r}")
+        sys.exit(f"{prog}: not a number: {s!r}")
     return int(v) if v.is_integer() else v
 
 
@@ -87,26 +87,37 @@ def ui_pt():
     return pt
 
 
-def clamp_pins(path, pins):
+def parse_pins(items, prog="statics"):
+    """{tag: value} from the --axis TAG=VALUE arguments (opsz=auto: the UI size)."""
+    pins = {}
+    for item in items:
+        tag, _, val = item.partition("=")
+        if not tag or not val:
+            sys.exit(f"{prog}: --axis wants TAG=VALUE, got {item!r}")
+        pins[tag] = ui_pt() if (tag, val.lower()) == ("opsz", "auto") else num(val, prog)
+    return pins
+
+
+def clamp_pins(path, pins, prog="statics"):
     """Pins clamped to path's axis ranges (noted once); exits on a bad pin.
 
     Called for every font before anything is written."""
     with TTFont(path, lazy=True) as font:
         if "fvar" not in font:
-            sys.exit(f"statics: {path} is not a variable font")
+            sys.exit(f"{prog}: {path} is not a variable font")
         axes = {ax.axisTag: (ax.minValue, ax.maxValue) for ax in font["fvar"].axes}
     for tag in pins:
         if tag not in axes:
-            sys.exit(f"statics: {path} has no {tag} axis (has {', '.join(axes)})")
+            sys.exit(f"{prog}: {path} has no {tag} axis (has {', '.join(axes)})")
     if "wght" not in axes:
-        sys.exit(f"statics: {path} has no wght axis")
+        sys.exit(f"{prog}: {path} has no wght axis")
     clamped = {t: min(max(v, axes[t][0]), axes[t][1]) for t, v in pins.items()}
     for t in pins:
         if clamped[t] != pins[t]:
-            print(f"statics: {t}={pins[t]:g} is outside {axes[t][0]:g}-{axes[t][1]:g} "
+            print(f"{prog}: {t}={pins[t]:g} is outside {axes[t][0]:g}-{axes[t][1]:g} "
                   f"in {os.path.basename(path)}, using {clamped[t]:g}")
     if pins.get("slnt") and not clamped["slnt"]:
-        sys.exit(f"statics: slnt={pins['slnt']:g} clamps to 0 in {path}, which would "
+        sys.exit(f"{prog}: slnt={pins['slnt']:g} clamps to 0 in {path}, which would "
                  "overwrite the upright")
     return clamped
 
@@ -201,22 +212,19 @@ def main(argv=None):
     ap.add_argument("fonts", nargs="+")
     a = ap.parse_args(argv)
 
-    pins = {}
-    for item in a.axis:
-        tag, _, val = item.partition("=")
-        if not tag or not val:
-            sys.exit(f"statics: --axis wants TAG=VALUE, got {item!r}")
-        pins[tag] = ui_pt() if (tag, val.lower()) == ("opsz", "auto") else num(val)
+    pins = parse_pins(a.axis)
     weights = [num(w) for w in a.weights.split()]
     for w in weights:
         if w not in WEIGHTS:
             sys.exit(f"statics: weight {w} is not one of {sorted(WEIGHTS)}")
+    per_font = {path: clamp_pins(path, pins) for path in a.fonts}
     regular = None
     if a.regular_wght:
         if a.regular_wght == "auto":
             sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
             import fit_weight
-            best = fit_weight.best_regular(a.fonts[0], a.fit_ppem, a.fit_tolerance)
+            best = fit_weight.best_regular(a.fonts[0], a.fit_ppem, a.fit_tolerance,
+                                           per_font[a.fonts[0]])
             if best and best != 400:
                 print(f"statics: regular-wght auto: bars fit at wght {best} ({a.fit_ppem:g} ppem)")
                 regular = best
@@ -228,7 +236,6 @@ def main(argv=None):
                 sys.exit("statics: --regular-wght must be 100-900")
         if regular and 400 not in weights:
             weights = [400] + weights
-    per_font = {path: clamp_pins(path, pins) for path in a.fonts}
     os.makedirs(a.outdir, exist_ok=True)
     made = 0
     for path in a.fonts:

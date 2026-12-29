@@ -14,12 +14,17 @@ It prints a table and the wght closest to --base that puts the bar within
 --tolerance of a whole number of pixels.
 
   fit_weight.py [--ppem 16] [--tolerance 0.25] [--base 400] [--lo 100]
-                [--bar-glyph equal] [--stem-glyph l] [--quiet] FONT.ttf
+                [--bar-glyph equal] [--stem-glyph l] [--axis TAG=VALUE ...]
+                [--quiet] FONT.ttf
 
 --quiet prints only the wght (for scripts). Exit 1 if no weight fits.
-Works for any font with a 'wght' axis (other axes stay at their defaults).
+Works for any font with a 'wght' axis. --axis pins other axes (opsz=14,
+wdth=75 ..., as for statics, clamped to the axis range); measure the design you
+are going to cut. Axes not given stay at their defaults.
 """
 import argparse
+import math
+import os
 import sys
 
 from fontTools.pens.recordingPen import DecomposingRecordingPen
@@ -27,7 +32,9 @@ from fontTools.ttLib import TTFont
 from fontTools.varLib.instancer import instantiateVariableFont
 
 
-def contour_boxes(font, name):
+def contour_boxes(font, name, shear=0.0):
+    """Bounding box of each contour, with x unslanted by shear (so that the width of a
+    slanted stem is its stroke, not stroke plus lean)."""
     gs = font.getGlyphSet()
     pen = DecomposingRecordingPen(gs)
     gs[name].draw(pen)
@@ -36,14 +43,16 @@ def contour_boxes(font, name):
         pts += [p for p in args if p]
         if op in ("closePath", "endPath"):
             if pts:
-                xs, ys = [p[0] for p in pts], [p[1] for p in pts]
+                xs, ys = [x + y * shear for x, y in pts], [p[1] for p in pts]
                 boxes.append((min(xs), min(ys), max(xs), max(ys)))
             pts = []
     return boxes
 
 
-def measure(vf_path, wght, bar_glyph, stem_glyph):
-    f = instantiateVariableFont(TTFont(vf_path), {"wght": wght}, inplace=False)
+def measure(vf_path, wght, bar_glyph, stem_glyph, pins=None):
+    pins = pins or {}
+    f = instantiateVariableFont(TTFont(vf_path), {**pins, "wght": wght}, inplace=False)
+    shear = math.tan(math.radians(pins.get("slnt", f["post"].italicAngle)))
     cmap = f.getBestCmap()
     upem = f["head"].unitsPerEm
 
@@ -51,23 +60,30 @@ def measure(vf_path, wght, bar_glyph, stem_glyph):
         return cmap[ord("=")] if g == "equal" else (g if g in f.getGlyphOrder() else cmap[ord(g)])
 
     bars = contour_boxes(f, glyph(bar_glyph))
-    stems = contour_boxes(f, glyph(stem_glyph))
+    stems = contour_boxes(f, glyph(stem_glyph), shear)
     bar = min(b[3] - b[1] for b in bars)       # thickness of one bar
     stem = min(s[2] - s[0] for s in stems)     # width of the stem
     return bar / upem, stem / upem
 
 
-def rows_for(font, ppem, base=400, lo=100, step=5, bar_glyph="equal", stem_glyph="l"):
+def rows_for(font, ppem, base=400, lo=100, step=5, bar_glyph="equal", stem_glyph="l",
+             pins=None):
+    """{wght: (bar px, stem px)} from base down to lo, at the pins of the other axes
+    (already clamped). Empty when the axis starts above base."""
     axes = {x.axisTag: x for x in TTFont(font)["fvar"].axes}
     if "wght" not in axes:
         raise SystemExit("fit_weight: no wght axis")
     lo = max(lo, int(axes["wght"].minValue))
+    if lo > base:
+        return {}
     # Instancing is slow: cut every 50 units and interpolate in between
     # (stroke thickness is close to linear in wght within an axis segment).
     knots = sorted({base, lo, *range((lo + 49) // 50 * 50, base, 50)})
-    meas = {w: measure(font, w, bar_glyph, stem_glyph) for w in knots}
+    meas = {w: measure(font, w, bar_glyph, stem_glyph, pins) for w in knots}
 
     def interp(w, i):
+        if w in meas:
+            return meas[w][i]
         for k0, k1 in zip(knots, knots[1:]):
             if k0 <= w <= k1:
                 t = (w - k0) / (k1 - k0)
@@ -85,8 +101,8 @@ def pick(rows, tolerance):
     return None
 
 
-def best_regular(font, ppem=16.0, tolerance=0.25):
-    return pick(rows_for(font, ppem), tolerance)
+def best_regular(font, ppem=16.0, tolerance=0.25, pins=None):
+    return pick(rows_for(font, ppem, pins=pins), tolerance)
 
 
 def main():
@@ -99,11 +115,21 @@ def main():
     ap.add_argument("--step", type=int, default=5)
     ap.add_argument("--bar-glyph", default="equal")
     ap.add_argument("--stem-glyph", default="l")
+    ap.add_argument("--axis", action="append", default=[], metavar="TAG=VALUE")
     ap.add_argument("--quiet", action="store_true")
     a = ap.parse_args()
 
+    pins = {}
+    if a.axis:
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import statics
+        pins = statics.clamp_pins(a.font, statics.parse_pins(a.axis, "fit_weight"),
+                                  "fit_weight")
+
     base = a.base
-    rows = rows_for(a.font, a.ppem, base, a.lo, a.step, a.bar_glyph, a.stem_glyph)
+    rows = rows_for(a.font, a.ppem, base, a.lo, a.step, a.bar_glyph, a.stem_glyph, pins)
+    if not rows:
+        sys.exit(f"fit_weight: the wght axis of {a.font} starts above {base}")
     lo = min(rows)
     best = pick(rows, a.tolerance)
 

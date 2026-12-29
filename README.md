@@ -274,6 +274,7 @@ for the opsz pin with these numbers (auto, the font default or a size in the
 axis range) and writes the answer to FILE; the static PKGBUILDs ask it on a
 terminal when `STATIC_OPSZ` is unset. With
 `--regular-wght auto` the Regular is cut at the weight whose horizontal bars
-land on whole pixels at 16 ppem (`fonttune fit-weight FONT.ttf` shows the
+land on whole pixels at 16 ppem, measured at the `--axis` pins that are being
+cut (`fonttune fit-weight [--axis TAG=VALUE ...] FONT.ttf` shows the
 table), and the lighter weights are re-spaced to match. Run `fonttune run` on
 the output afterwards.
