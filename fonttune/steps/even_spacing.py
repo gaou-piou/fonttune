@@ -151,10 +151,12 @@ def has_kern_feature(gpos, ls):
 
 
 def script_systems(gpos, tag):
-    """The language systems a shaper may use for text of script `tag`."""
+    """The language systems a shaper may use for text of script `tag`; None stands
+    for a missing default one."""
     if gpos is None or gpos.ScriptList is None or gpos.FeatureList is None: return []
     recs = {r.ScriptTag: r.Script for r in gpos.ScriptList.ScriptRecord}
-    return next((langsystems(recs[t]) for t in (tag, "DFLT", "dflt", "latn") if t in recs), [])
+    sc = next((recs[t] for t in (tag, "DFLT", "dflt", "latn") if t in recs), None)
+    return [sc.DefaultLangSys, *(r.LangSys for r in sc.LangSysRecord)] if sc else []
 
 
 class Unconvertible(Exception):
