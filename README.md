@@ -40,7 +40,11 @@ Google Sans, smcp, tnum, a calt context) only ever see the alternate afterwards,
 taught to treat it as they treated the old glyph (`steps/gsub_alike.py`): text shaped with the
 default features comes out as before, optional features get the missing entries and keep the
 rules the font already has for the alternate (Syne's tnum gives tabular figures again instead of
-being undone by the baked ss04). Turning calt off no longer brings the old form back. Left alone,
+being undone by the baked ss04). "Treat as before" follows the order HarfBuzz really uses: Arabic,
+Indic, USE, Khmer and Myanmar text goes through ccmp, locl and the shaping features (joining
+forms, conjuncts) before calt, whatever the lookup order, so those learn the alternate too
+(`steps/shapers.py`). A character that text of two such scripts would need different rules for
+(a shared digit, say) keeps its cmap entry, and the log says so. Turning calt off no longer brings the old form back. Left alone,
 with the reason printed: contextual substitutions of the baked tags, and a character that a
 feature of ordinary text cannot treat the same way in both forms. `--feature-skip` applies to it
 as to `features`. Features that stay optional (CSS, fontfeatures) cannot be fixed this way: their

@@ -604,3 +604,84 @@ def test_cff_seac_alternate_does_not_stop_the_step(tmp_path):
     r = run("--features", "ss01", f)
     assert r.returncode == 0, r.stderr
     assert cmap_of(f)[0x61] == "a.ss01"
+
+
+# Complex-script shapers run ccmp, locl and their shaping features BEFORE calt, whatever
+# the lookup order says: those lookups see the letter before the baked feature does.
+def same_text(a, b, alphabet, longest=3):
+    x, y = shaper(a), shaper(b)
+    texts = ("".join(t) for n in range(1, longest + 1) for t in itertools.product(alphabet, repeat=n))
+    return [(t, x(t, {}), y(t, {})) for t in texts if x(t, {}) != y(t, {})]
+
+
+STAGED = {
+    "arabic-positional": ("arab", 0x628, 0x62A, """
+        feature ss01 { sub beh by beh.ss; } ss01;
+        feature init { sub beh by beh.a; } init;
+        feature medi { sub beh by beh.b; } medi;
+        feature fina { sub beh by beh.c; } fina;"""),
+    "arabic-ccmp": ("arab", 0x628, 0x62A, """
+        feature ss01 { sub beh by beh.ss; } ss01;
+        feature ccmp { sub beh other by lig; } ccmp;"""),
+    "arabic-under-DFLT": ("DFLT", 0x628, 0x62A, """
+        feature ss01 { sub beh by beh.ss; } ss01;
+        feature init { sub beh by beh.a; } init;"""),
+    "indic-akhn": ("dev2", 0x915, 0x94D, """
+        feature ss01 { sub beh by beh.ss; } ss01;
+        feature akhn { sub beh other by lig; } akhn;"""),
+    "use-rkrf": ("dogr", 0x11819, 0x11839, """
+        feature ss01 { sub beh by beh.ss; } ss01;
+        feature rkrf { sub beh other by lig; } rkrf;"""),
+    "use-locl-context": ("dogr", 0x11819, 0x11839, """
+        feature ss01 { sub beh by beh.ss; } ss01;
+        lookup A { sub beh by beh.a; } A;
+        feature locl { sub beh' lookup A other; } locl;"""),
+    "early-output-read-by-a-later-early-lookup": ("dev2", 0x915, 0x94D, """
+        feature ss01 { sub beh by beh.ss; } ss01;
+        lookup N { sub beh.a by beh.b; } N;
+        lookup C { sub beh by beh.a; } C;
+        feature ccmp { lookup C; } ccmp;
+        feature akhn { lookup N; } akhn;"""),
+}
+STAGED_NAMES = ["beh", "beh.ss", "beh.a", "beh.b", "beh.c", "other", "lig"]
+
+
+@pytest.mark.parametrize("case", STAGED, ids=list(STAGED))
+def test_lookups_of_an_earlier_shaper_stage_learn_the_alternate(tmp_path, case):
+    script, first, second, fea = STAGED[case]
+    systems = "languagesystem DFLT dflt;" + ("" if script == "DFLT" else f"languagesystem {script} dflt;")
+    a, b, r = baked_pair(tmp_path, "ss01", fea=systems + fea, names=STAGED_NAMES,
+                         cmap={first: "beh", second: "other", 0x20: "other"})
+    assert cmap_of(b)[first] == "beh.ss", r.stdout
+    assert same_text(a, b, chr(first) + chr(second) + " ") == []
+
+
+def test_default_shaper_keeps_lookup_order(tmp_path):
+    """In Latin text ccmp has no stage of its own: a ccmp after ss01 only ever sees a.ss01."""
+    fea = """
+    languagesystem DFLT dflt;
+    languagesystem latn dflt;
+    languagesystem arab dflt;
+    feature ss01 { sub a by a.ss01; } ss01;
+    feature ccmp { sub a by a.sc; } ccmp;
+    """
+    a, b, r = baked_pair(tmp_path, "ss01", fea=fea, names=READER_NAMES, cmap=READER_CMAP)
+    assert cmap_of(b)[0x61] == "a.ss01", r.stdout
+    assert same_text(a, b, "ab") == []
+
+
+def test_lookup_two_shapers_order_differently_keeps_the_character(tmp_path):
+    """A digit can be in Latin or Arabic text: ccmp runs after ss01 in one and before it in the
+    other, so no cmap serves both."""
+    fea = """
+    languagesystem DFLT dflt;
+    languagesystem latn dflt;
+    languagesystem arab dflt;
+    feature ss01 { sub one by one.ss; } ss01;
+    feature ccmp { sub one by one.a; } ccmp;
+    """
+    a, b, r = baked_pair(tmp_path, "ss01", fea=fea, names=["one", "one.ss", "one.a", "a", "beh"],
+                         cmap={0x31: "one", 0x61: "a", 0x628: "beh"})
+    assert cmap_of(b)[0x31] == "one", r.stdout
+    assert "1 not re-encoded: ccmp" in r.stdout
+    assert same_text(a, b, "a1\u0628") == []

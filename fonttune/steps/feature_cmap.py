@@ -17,7 +17,8 @@ What this does
 --------------
 For the tags that are going to be baked it follows each encoded character
 through the font's single substitutions (GSUB lookup types 1 and 3), in lookup
-order as HarfBuzz would apply them. Where the character ends up on a glyph no
+order as HarfBuzz would apply them. The other lookups are taken in the order of
+the shaper of the character's script (shapers.py). Where the character ends up on a glyph no
 character reaches, the cmap entry is pointed at that glyph. The text shapes
 to the same glyphs as before (the substitution found nothing left to do) and
 the autohinter now sees an ordinary letter.
@@ -68,12 +69,14 @@ import re
 import sys
 from pathlib import Path
 
+from fontTools import unicodedata
 from fontTools.ttLib import TTFont
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import cff_hints  # noqa: E402
 from gsub_alike import Refused, called_by, edits, produced, subtables  # noqa: E402
 from make_features import SkipRule, all_features, identity, lookups_of  # noqa: E402
+from shapers import DEFAULT, LAST, STAGES, models  # noqa: E402
 
 # Features no shaper applies unless asked. Everything else (calt, liga, ccmp,
 # locl, the script shaping features) reaches ordinary text, which must not change.
@@ -100,20 +103,31 @@ def simple_map(lookup):
     return out
 
 
-def runs(gsub):
-    """-> ({lookup index: {when it runs}}, {lookup index: {feature tags}}) for
-    every lookup a feature reaches, directly or through a contextual lookup.
-    Lookups apply in index order; rvrn has its own stage before all others."""
+def runs(gsub, model=DEFAULT):
+    """-> ({lookup index: {(stage, index) it runs at}}, {lookup index: {feature
+    tags}}) for every lookup the model (shapers.py) reaches, directly or through a
+    contextual lookup. rvrn has its own stage before all others."""
+    shaper, scripts = model
     records = gsub.FeatureList.FeatureRecord
-    features = [(fr.FeatureTag, fr.Feature) for fr in records]
+    if shaper is None:
+        wanted = range(len(records))
+    else:
+        systems = [ls for sr in gsub.ScriptList.ScriptRecord if sr.ScriptTag in scripts
+                   for ls in (sr.Script.DefaultLangSys,
+                              *(lr.LangSys for lr in sr.Script.LangSysRecord or [])) if ls]
+        wanted = {i for ls in systems for i in (*ls.FeatureIndex, getattr(ls, "ReqFeatureIndex", 0xFFFF))
+                  if i not in (0xFFFF, None)}
+    features = [(records[i].FeatureTag, records[i].Feature) for i in wanted]
     variations = getattr(gsub, "FeatureVariations", None)
     for rec in variations.FeatureVariationRecord if variations else []:
         features += [(records[s.FeatureIndex].FeatureTag, s.Feature)
-                     for s in rec.FeatureTableSubstitution.SubstitutionRecord]
+                     for s in rec.FeatureTableSubstitution.SubstitutionRecord
+                     if s.FeatureIndex in wanted]
+    stages = STAGES.get(shaper, {})
     when, tags = {}, {}
     for tag, feature in features:
         for i in feature.LookupListIndex:
-            when.setdefault(i, set()).add(-1 if tag == "rvrn" else i)
+            when.setdefault(i, set()).add((-1 if tag == "rvrn" else stages.get(tag, LAST), i))
             tags.setdefault(i, set()).add(tag)
     todo = list(when)
     while todo:
@@ -146,7 +160,8 @@ def plan(font, tags):
         sorted(lookups_of(gsub, "rvrn") - set(chosen))
     maps = {i: simple_map(lookups[i]) for i in [*first, *chosen]}
     complex_ = [i for i in chosen if maps[i] is None]
-    steps = [(-1, i) for i in first] + [(i, i) for i in chosen]
+    steps = [((-1, i), i) for i in first] + [((LAST, i), i) for i in chosen]
+    start, end = (-2, 0), (LAST + 1, 0)
 
     def baked(g, after, before):
         """g once the certain substitutions between two positions have run."""
@@ -160,22 +175,26 @@ def plan(font, tags):
         return None if single is None else single.get(g, g)
 
     order = font.getReverseGlyphMap()
-    when, used_by = runs(gsub)
     outputs = produced(lookups)
     for t in font["cmap"].tables:       # variation sequences name their glyph directly
         if t.format == 14:
             outputs.update(g for pairs in t.uvsDict.values() for _, g in pairs if g)
     classes = font["GDEF"].table.GlyphClassDef if "GDEF" in font else None
     marks = {g for g, c in classes.classDefs.items() if c == 3} if classes else set()
-    end = len(lookups)
+    have = {sr.ScriptTag for sr in gsub.ScriptList.ScriptRecord}
+    arabic = any(unicodedata.script(chr(c)) == "Arab" for c in font.getBestCmap())
+    reached = {}                        # model -> runs(gsub, model)
 
-    def follow(old, new, after, todo, seen):
-        """Make the lookups after position `after` give the same text for the old
-        glyph as for the new one; collect the changes in todo, or raise Refused
-        with the features in the way."""
-        if (old, new, after) in seen:
+    def follow(g, shaping, old, new, after, todo, seen):
+        """Make the lookups after position `after` give, in the model `shaping`,
+        the same text for the old glyph as for the new one; collect the changes in
+        todo, or raise Refused with the features in the way. g: the character's
+        glyph; shaping: every model its text can be shaped by."""
+        model, others = shaping[0], shaping[1:]
+        if (model, old, new, after) in seen:
             return
-        seen.add((old, new, after))
+        seen.add((model, old, new, after))
+        when, used_by = reached[model]
         for i in sorted(when):
             for position in sorted(p for p in when[i] if p > after):
                 a, b = baked(old, after, position), baked(new, after, position)
@@ -185,7 +204,7 @@ def plan(font, tags):
                 def same(x, y, position=position):
                     if baked(x, position, end) != baked(y, position, end):
                         return False
-                    follow(x, y, position, todo, seen)
+                    follow(g, shaping, x, y, position, todo, seen)
                     return True
 
                 optional = all(OPTIONAL.fullmatch(tag) for tag in used_by[i])
@@ -193,9 +212,12 @@ def plan(font, tags):
                     found = edits(lookups[i], a, b, order=order, same=same, nested=nested,
                                   src_arrives=a in outputs, frozen=maps.get(i) is not None,
                                   keep_own=optional)
-                    # a rule for b would also reach the character b already stands for
-                    if found and b in coded and not optional:
-                        raise Refused
+                    if found and not optional:
+                        # a rule for b would also reach the character b already stands
+                        # for, or this one where its text holds b without the rule
+                        if b in coded or any(baked(g, start, p) == b for m in (model, *others)
+                                             for p in reached[m][0].get(i, ())):
+                            raise Refused
                     todo.extend(found)
                 except Refused as e:
                     if optional:    # it gets no entry for the alternate; no default text goes there
@@ -207,14 +229,21 @@ def plan(font, tags):
     coded = set(font.getBestCmap().values())
     swap, skipped = {}, {}
     for g in sorted(encoded):
-        cur = baked(g, -2, end)
+        cur = baked(g, start, end)
         if cur == g or cur in encoded:
             continue
         todo = []
         try:
             if (g in marks) != (cur in marks):
                 raise Refused("GDEF (one of the two is a mark)")
-            follow(g, cur, -2, todo, set())
+            chars = [chr(c) for c, n in font.getBestCmap().items() if n == g and not private_use(c)]
+            shaping = models(chars, have, arabic)
+            for model in shaping:
+                if model not in reached:
+                    reached[model] = runs(gsub, model)
+            seen = set()
+            for k, model in enumerate(shaping):
+                follow(g, [model, *shaping[:k], *shaping[k + 1:]], g, cur, start, todo, seen)
         except Refused as e:
             if cur not in coded:    # with a Private Use code it stays as it was, unreported
                 skipped[g] = ", ".join(e.args)
