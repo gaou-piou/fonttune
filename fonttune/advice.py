@@ -113,8 +113,9 @@ def advice(cfg, hs=None, has_trak=True, state=None):
                    "~/.config/gtk-4.0/settings.ini has [Settings] gtk-hint-font-metrics=false")
             add("system", "GTK4 hard-codes hintslight unless: gsettings set org.gnome.desktop."
                           f"interface font-rendering manual; ... font-hinting {level}{ini}")
-        add("browser", "Chromium/Electron are excluded from the snippet on purpose (hintmedium "
-                       "rounds every advance there); they keep using the light autohinter")
+        add("browser", "the Chromium browsers and Electron apps the snippet lists are excluded on "
+                       "purpose (hintmedium rounds every advance there); add others with "
+                       "`fonttune hintconf --exclude PROGRAM`")
     elif hs in ("medium", "full"):
         add("system", f"hint style is '{hs}' but hint is off: FreeType will run its own "
                       "autohinter on TrueType; turn hint on to use ttfautohint instead")

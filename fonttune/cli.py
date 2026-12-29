@@ -635,6 +635,8 @@ def main(argv=None):
     h.add_argument("--style", choices=("medium", "none"), default="medium",
                    help="medium: the fonts' ttfautohint bytecode (default); none: no hinting "
                         "for every family given (the nohint setting)")
+    h.add_argument("--exclude", action="append", default=[], metavar="PROGRAM",
+                   help="also leave this program (its executable name) out of the rule; repeatable")
     h.add_argument("-o", "--out", default="-", help="file to write (default: stdout)")
     h.add_argument("--name", default="fonttune")
     r = sub.add_parser("run", help="apply the pipeline")
@@ -710,7 +712,9 @@ def main(argv=None):
         return dev(a.action, a.path)
     if a.cmd == "hintconf":
         from . import hintconf
-        hintconf.main(a.fonts, a.out, a.name, a.style)
+        if not all(x.strip() for x in a.exclude):
+            die("--exclude takes a program name")
+        hintconf.main(a.fonts, a.out, a.name, a.style, a.exclude)
         return 0
     if a.cmd == "run":
         if not a.in_place and not a.out:

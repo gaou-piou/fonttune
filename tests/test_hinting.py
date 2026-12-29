@@ -2,6 +2,7 @@
 import shutil
 import subprocess
 import sys
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import pytest
@@ -174,3 +175,56 @@ def test_ranges_names_runs_of_sizes():
     sizes = [9, 10, 11, 12, 13, 13.33, 14, 15]
     assert ranges([9, 10, 11, 13.33, 14], sizes) == "9-11, 13.33-14"
     assert ranges([15], sizes) == "15"
+
+
+# ── hintconf: Chromium-family programs stay out of the hintmedium rule ──
+def not_eq(xml):
+    root = ET.fromstring(xml.encode())     # the whole file, comment included
+    return [t.findtext("string") for t in root.iter("test") if t.get("compare") == "not_eq"]
+
+
+@pytest.mark.parametrize("prg", [
+    "chrome", "chromium", "brave", "electron", "code", "msedge", "thorium", "vivaldi-bin", "opera",
+    "Discord", "obsidian", "spotify", "bitwarden-app", "figma-linux", "insomnia", "desktop-plus",
+    "beekeeper-studio-bin", "AnyCode",
+])
+def test_chromium_family_programs_are_excluded(prg):
+    from fonttune import hintconf
+    assert prg in not_eq(hintconf.render(["A Family"]))
+
+
+@needs_ttfautohint
+def test_exclude_option_adds_programs(tmp_path):
+    font = build_ttf(tmp_path / "Text.ttf", "oOHx")
+    subprocess.run([sys.executable, "-I", str(HINT), "balanced", str(font)], check=True)
+    r = run("hintconf", "--exclude", "my-app", "--exclude", "a<b&c", str(font))
+    assert r.returncode == 0, r.stderr
+    assert {"my-app", "a<b&c", "chrome"} <= set(not_eq(r.stdout))
+    r = run("hintconf", "--style", "none", "--exclude", "my-app", str(font))
+    assert not_eq(r.stdout) == ["my-app"]
+    r = run("hintconf", "--exclude", " ", str(font))
+    assert r.returncode != 0 and "--exclude" in r.stderr
+
+
+@needs_ttfautohint
+def test_fontconfig_applies_the_rule_only_to_programs_not_listed(tmp_path):
+    fc = shutil.which("fc-match")
+    if not fc:
+        pytest.skip("needs fc-match")
+    d = tmp_path / "fonts"
+    d.mkdir()
+    font = build_ttf(d / "Text.ttf", "oOHx", "Hint Rule Test")
+    subprocess.run([sys.executable, "-I", str(HINT), "balanced", str(font)], check=True)
+    assert run("hintconf", "--exclude", "my-app", "-o", str(tmp_path / "80.conf"), str(font)).returncode == 0
+    conf = tmp_path / "fonts.conf"
+    conf.write_text(f'<?xml version="1.0"?><fontconfig><dir>{d}</dir><cachedir>{tmp_path}/cache</cachedir>'
+                    f'<include>{tmp_path}/80.conf</include></fontconfig>')
+
+    def style(prg):
+        exe = tmp_path / prg
+        shutil.copy2(fc, exe)
+        return subprocess.run([str(exe), "-f", "%{hintstyle}", "Hint Rule Test"], capture_output=True,
+                              text=True, env={"FONTCONFIG_FILE": str(conf), "HOME": str(tmp_path)}).stdout
+    assert style("some-gtk-app") == "2"
+    for prg in ("msedge", "vivaldi-bin", "Discord", "my-app"):
+        assert style(prg) != "2", prg
