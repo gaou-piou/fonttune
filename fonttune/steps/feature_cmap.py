@@ -74,7 +74,7 @@ from fontTools.ttLib import TTFont
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import cff_hints  # noqa: E402
-from gsub_alike import Refused, called_by, edits, produced, subtables  # noqa: E402
+from gsub_alike import Refused, called_by, edits, produced, reaches, subtables  # noqa: E402
 from make_features import SkipRule, all_features, identity, lookups_of  # noqa: E402
 from shapers import DEFAULT, LAST, STAGES, models  # noqa: E402
 
@@ -210,6 +210,16 @@ def plan(font, tags):
     have = {sr.ScriptTag for sr in gsub.ScriptList.ScriptRecord}
     arabic = any(unicodedata.script(chr(c)) == "Arab" for c in font.getBestCmap())
     reached = {}                        # model -> runs(gsub, model)
+    variations = getattr(gsub, "FeatureVariations", None)
+    listed = {i for feature in (
+        *(r.Feature for r in gsub.FeatureList.FeatureRecord),
+        *(s.Feature for v in (variations.FeatureVariationRecord if variations else [])
+          for s in v.FeatureTableSubstitution.SubstitutionRecord))
+        for i in feature.LookupListIndex}
+
+    def sees(i, g):
+        """Can lookup i ever be applied to g?"""
+        return i in listed or reaches(lookups, i, g, order)
 
     def follow(g, shaping, old, new, after, todo, seen):
         """Make the lookups after position `after` give, in the model `shaping`,
@@ -238,7 +248,7 @@ def plan(font, tags):
                     found = edits(lookups[i], a, b, order=order, same=same, nested=nested,
                                   src_arrives=a in outputs, frozen=maps.get(i) is not None,
                                   keep_own=optional)
-                    if found and not optional:
+                    if found and not optional and sees(i, b):
                         # a rule for b would also reach the character b already stands
                         # for, or this one where its text holds b without the rule
                         if b in coded or any(baked(g, start, p) == b for m in (model, *others)

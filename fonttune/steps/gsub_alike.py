@@ -53,6 +53,28 @@ def called_by(lookup):
             if type(o).__name__ == "SubstLookupRecord"}
 
 
+def reaches(lookups, index, glyph, order):
+    """Can a contextual lookup apply lookup index where glyph stands? True unless
+    every rule calling it shows otherwise. A lookup that reads more than one glyph
+    may meet glyph further on, so it always can."""
+    if not {type(st).__name__ for st in subtables(lookups[index])} <= \
+            {"SingleSubst", "MultipleSubst", "AlternateSubst"}:
+        return True
+    for lookup in lookups:
+        if index not in called_by(lookup):
+            continue
+        for st in subtables(lookup):
+            parts = _spelled_out(st) if st.Format == 1 else [st]
+            for part in parts:
+                for rule in [_format3(part, order)] if part.Format == 3 else _format2(part, order):
+                    back, inputs, _ = rule.shape
+                    for n, (at, called) in enumerate(rule.actions):
+                        # an earlier action may have changed what stands there
+                        if called == index and (n or at >= inputs or glyph in rule.sets[back + at]):
+                            return True
+    return False
+
+
 def produced(lookups):
     """Glyphs some substitution gives as output: they can reach a lookup whatever the cmap says."""
     out = set()

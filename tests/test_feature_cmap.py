@@ -737,3 +737,30 @@ def test_a_mark_whose_alternate_is_of_another_attachment_class_stays(tmp_path):
     assert cmap_of(f)[0x307] == "dot", r.stdout
     assert "not re-encoded: GDEF (mark attachment class)" in r.stdout
     assert TTFont(f)["GSUB"].compile(TTFont(f)) == before
+
+
+def nested_shared(tmp_path, ccmp_input):
+    """One nested lookup, called by frac before the baked ss01 and by ccmp after it
+    (IBM Plex Condensed: g.alt02 for the superiors after a fraction slash and for g
+    before an accent)."""
+    fea = f"""
+    languagesystem DFLT dflt;
+    lookup ALT {{ sub a by a.sups; sub o by a_a; }} ALT;
+    feature frac {{ sub d o' lookup ALT; }} frac;
+    feature ss01 {{ sub a by a.ss01; }} ss01;
+    feature ccmp {{ sub {ccmp_input}' lookup ALT b; }} ccmp;
+    """
+    return baked_pair(tmp_path, "ss01", fea=fea, names=READER_NAMES, cmap=READER_CMAP)
+
+
+def test_a_caller_that_never_matches_the_alternate_does_not_block_it(tmp_path):
+    a, b, r = nested_shared(tmp_path, "a")
+    assert cmap_of(b)[0x61] == "a.ss01", r.stdout
+    assert differences(a, b, "abdo", 4)[:5] == []
+
+
+def test_a_caller_that_matches_the_alternate_still_keeps_the_letter(tmp_path):
+    """ccmp applies the nested lookup to a.ss01 too: a rule for it would change the text."""
+    a, b, r = nested_shared(tmp_path, "[a a.ss01]")
+    assert cmap_of(b)[0x61] == "a", r.stdout
+    assert differences(a, b, "abdo", 4)[:5] == []
