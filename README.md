@@ -59,6 +59,12 @@ widths and glyphs that reach their zones stay as they are; a re-hinted glyph kee
 stems that have an edge in a zone and both edges on its outline. Without fontforge it says so and keeps the hints. CID-keyed
 and CFF2 (variable) fonts are not re-hinted.
 
+`features` copies the lookups of the listed tags into `calt`, for every script and language that
+registers them (one that had no `calt` gets one). A font without a tag, or without GSUB, is left as
+it is for that tag; a tag no font of the set has fails the build. Features that are wrong for all
+text (aalt, ordn, salt, dlig, hlig, hist, frac, numr, dnom) are refused. `--feature-family` and
+`--feature-suffix` rename the CFF table and the variable instances' PostScript names too.
+
 `alts` (`--alts`, on in the `clean` profile) is for fonts that draw alternate letters
 but reach them only through `aalt` (Google Sans: single-storey a, J with a bar,
 slashed zero, ...), which no renderer applies to text. It adds one `cvXX` per
