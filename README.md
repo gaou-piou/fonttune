@@ -276,7 +276,8 @@ is found, 2 when a file cannot be read. `--fontbakery` also runs
 `fonttune statics -o OUT --family NAME [--suffix S] [--weights "300 400 700"]
 [--axis TAG=VALUE ...] [--regular-wght N|auto] [--no-scale] VF.ttf...`
 cuts static instances (fontTools instancer) and writes RIBBI names, OS/2 and
-italic metadata. Pin other axes with `--axis` (`opsz=14`, `slnt=-10`,
+italic metadata. TrueType variable fonts give `.ttf` statics; CFF2 ones give static CFF fonts
+named `.otf` (add `--otf2ttf`, or `--hint`, in the `run` that follows for TrueType). Pin other axes with `--axis` (`opsz=14`, `slnt=-10`,
 `FLAR=100`; a non-zero `slnt` or `ital` makes the cut an italic); `opsz=auto` is the GNOME interface size in points (without
 text-scaling-factor, which GTK applies through the resolution), the value
 Pango 1.56.2+ gives a variable font's opsz (measured on Pango 1.58: a 12 pt

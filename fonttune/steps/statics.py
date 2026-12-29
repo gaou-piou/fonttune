@@ -33,6 +33,8 @@ A pin outside the axis range is clamped to it. A font counts as italic when slnt
 non-zero value, when its ital axis (if it has one) is at a non-zero value, or,
 without an ital axis, when the input font is already italic (fsSelection /
 italicAngle).
+A CFF2 source gives static CFF fonts, written as .otf (TrueType sources: .ttf).
+
 --suffix is appended to the family ("Condensed", "Flare") so fontconfig never
 mixes widths or voices in one family.
 
@@ -155,8 +157,10 @@ def make_static(path, outdir, family, suffix, weight, cut, pins):
     # REMOVE merges overlapping contours. The default (KEEP_AND_SET_FLAGS) marks
     # every glyph OVERLAP_SIMPLE, and FreeType renders such glyphs with 4x4
     # oversampling: slower and slightly different coverage at the joins.
+    # a CFF2 source gives a static CFF font: CFF2 is the variable-font form, which
+    # ttfautohint and much else cannot read in a static
     font = instantiateVariableFont(font, limits, updateFontNames=False,
-                                   overlap=OverlapMode.REMOVE)
+                                   overlap=OverlapMode.REMOVE, downgradeCFF2="CFF2" in font)
     if "STAT" in font:
         # a static font does not need STAT (and `trak = "stat"` adds one)
         del font["STAT"]
@@ -210,7 +214,14 @@ def make_static(path, outdir, family, suffix, weight, cut, pins):
         hhea.caretOffset = 0
     else:
         hhea.caretSlopeRise, hhea.caretSlopeRun = 1, 0
-    out = os.path.join(outdir, ps + ".ttf")
+    if "CFF " in font:          # CFF carries its own copy of the names
+        cff = font["CFF "].cff
+        cff.fontNames = [ps]
+        top = cff.topDictIndex[0]
+        top.FamilyName, top.FullName = (v.encode("latin-1", "replace").decode("latin-1")
+                                        for v in (fam, f"{fam} {sub}"))
+        top.Weight = wname
+    out = os.path.join(outdir, ps + (".otf" if "CFF " in font else ".ttf"))
     font.save(out)
     print(f"  {fam1:28s} {sub2:12s} (wght {cut:g})")
     return out

@@ -292,3 +292,25 @@ def test_statics_ital_pin_that_clamps_to_upright(tmp_path):
                         "T", "--weights", "400", "--axis", "ital=-12", str(vf)],
                        capture_output=True, text=True)
     assert r.returncode != 0 and "clamps to 0" in r.stderr and not (tmp_path / "o").exists()
+
+
+def test_cff2_source_gives_cff_statics_named_otf(tmp_path):
+    from test_cli import run
+    from test_outlines import make_font
+    from fontTools.ttLib import TTFont
+    vf = make_font(tmp_path / "VF.otf", "cff2", variable=True)
+    out = tmp_path / "out"
+    r = run("statics", "-o", str(out), "--family", "Cant", "--suffix", "Wide", "--weights", "400 700", str(vf))
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert sorted(p.name for p in out.iterdir()) == ["CantWide-Bold.otf", "CantWide-Regular.otf"]
+    with TTFont(out / "CantWide-Bold.otf") as t:
+        assert "CFF " in t and "CFF2" not in t and "fvar" not in t
+        cff = t["CFF "].cff
+        assert cff.fontNames == ["CantWide-Bold"]
+        assert cff.topDictIndex[0].FamilyName == "Cant Wide"
+        assert cff.topDictIndex[0].FullName == "Cant Wide Bold"
+    r = run("run", "--no-config", "--no-ask", "--otf2ttf", "-o", str(tmp_path / "t"),
+            str(out / "CantWide-Bold.otf"))
+    assert r.returncode == 0, r.stderr
+    with TTFont(tmp_path / "t" / "CantWide-Bold.ttf") as t:
+        assert "glyf" in t
