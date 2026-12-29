@@ -34,6 +34,8 @@ non-zero value, when its ital axis (if it has one) is at a non-zero value, or,
 without an ital axis, when the input font is already italic (fsSelection /
 italicAngle).
 A CFF2 source gives static CFF fonts, written as .otf (TrueType sources: .ttf).
+Their glyph names are lost when the source has several FontDicts: such a CFF font
+must be CID-keyed, and its post table must be 3.0 (no names).
 
 --suffix is appended to the family ("Condensed", "Flare") so fontconfig never
 mixes widths or voices in one family.
