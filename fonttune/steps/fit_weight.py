@@ -23,6 +23,7 @@ wdth=75 ..., as for statics, clamped to the axis range); measure the design you
 are going to cut. Axes not given stay at their defaults.
 """
 import argparse
+import contextlib
 import math
 import os
 import sys
@@ -123,8 +124,9 @@ def main():
     if a.axis:
         sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
         import statics
-        pins = statics.clamp_pins(a.font, statics.parse_pins(a.axis, "fit_weight"),
-                                  "fit_weight")
+        with contextlib.redirect_stdout(sys.stderr):    # --quiet prints only the wght
+            pins = statics.clamp_pins(a.font, statics.parse_pins(a.axis, "fit_weight"),
+                                      "fit_weight")
 
     base = a.base
     rows = rows_for(a.font, a.ppem, base, a.lo, a.step, a.bar_glyph, a.stem_glyph, pins)
