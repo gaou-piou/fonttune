@@ -68,6 +68,12 @@ registers them (one that had no `calt` gets one). A font without a tag, or witho
 it is for that tag; a tag no font of the set has fails the build. Features that are wrong for all
 text (aalt, ordn, salt, dlig, hlig, hist, frac, numr, dnom) are refused. `--feature-family` and
 `--feature-suffix` rename the CFF table and the variable instances' PostScript names too.
+Names that abbreviate the family ("IBM Plex Sans Cond ExtLt", PostScript "Adwaita-Mono") are
+renamed as well: a suffix is appended to them, `--feature-family` builds them from the new
+family and the style, and PostScript names are always built that way (at most 63 characters).
+After font-patcher only name records that show corruption (empty, control characters, CJK
+where the RIBBI name is ASCII) are repaired; a typographic family that differs from nameID 1
+is kept.
 
 `alts` (`--alts`, on in the `clean` profile) is for fonts that draw alternate letters
 but reach them only through `aalt` (Google Sans: single-storey a, J with a bar,

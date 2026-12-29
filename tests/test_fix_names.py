@@ -196,3 +196,103 @@ def test_a_rename_reaches_the_cff_table_and_instance_names(tmp_path, step, args,
     else:
         instance = font["fvar"].instances[0]
         assert font["name"].getDebugName(instance.postscriptNameID) == "OldSerifAlt-BoldInstance"
+
+
+def suffixed(tmp_path, records, *args):
+    f = tmp_path / "s.ttf"
+    font(records).save(f)
+    r = subprocess.run([sys.executable, "-I", str(STEP), "--suffix", " Alt", str(f)],
+                       capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    t = TTFont(f)["name"]
+    out = {}
+    for platform in ((3, 1, 0x409), (1, 0, 0)):
+        got = {i: t.getName(i, *platform) for i in records}
+        out[platform] = {i: r.toUnicode() for i, r in got.items()}
+    assert out[(3, 1, 0x409)] == out[(1, 0, 0)]
+    return out[(3, 1, 0x409)]
+
+
+def test_suffix_reaches_names_that_abbreviate_the_family(tmp_path):
+    """IBM Plex: nameID 1/4/6 shorten what 16/17 spell out."""
+    got = suffixed(tmp_path, {
+        1: "IBM Plex Sans Cond ExtLt", 2: "Italic",
+        3: "IBM: IBM Plex Sans Cond ExtLt Italic: 2017",
+        4: "IBM Plex Sans Cond ExtLt Italic", 6: "IBMPlexSansCond-ExtLtItalic",
+        16: "IBM Plex Sans Condensed", 17: "ExtraLight Italic"})
+    assert got[16] == "IBM Plex Sans Condensed Alt" and got[17] == "ExtraLight Italic"
+    assert got[1] == "IBM Plex Sans Cond ExtLt Alt"
+    assert got[4] == "IBM Plex Sans Cond ExtLt Alt Italic"
+    assert got[6] == "IBMPlexSansCondensedAlt-ExtraLightItalic"
+    assert got[3] != "IBM: IBM Plex Sans Cond ExtLt Italic: 2017" and "Alt" in got[3]
+
+
+def test_suffix_reaches_a_hyphenated_postscript_name(tmp_path):
+    got = suffixed(tmp_path, {1: "Adwaita Mono", 2: "Bold", 3: "1.0;FTUN;Adwaita-Mono-Bold",
+                              4: "Adwaita Mono Bold", 6: "Adwaita-Mono-Bold"})
+    assert got[6] == "AdwaitaMonoAlt-Bold" and got[3] == "1.0;FTUN;AdwaitaMonoAlt-Bold"
+    assert got[1] == "Adwaita Mono Alt" and got[4] == "Adwaita Mono Alt Bold"
+
+
+def test_long_postscript_names_keep_the_suffix(tmp_path):
+    family = "An Extraordinarily Long Family Name For A Typeface Indeed"
+    got = suffixed(tmp_path, {1: family, 2: "Bold", 6: "Short-Bold"})
+    assert len(got[6]) <= 63 and got[6].endswith("Alt-Bold")
+
+
+def test_new_family_replaces_abbreviated_names(tmp_path):
+    """--family (make_features) has no suffix to append: the names are built anew."""
+    from fonttune.steps.fix_names import rename_family
+    t = font({1: "IBM Plex Sans Cond ExtLt", 2: "Italic", 4: "IBM Plex Sans Cond ExtLt Italic",
+              6: "IBMPlexSansCond-ExtLtItalic", 16: "IBM Plex Sans Condensed",
+              17: "ExtraLight Italic"})
+    rename_family(t, "IBM Plex Sans Condensed", "Mine")
+    n = t["name"]
+    assert [n.getDebugName(i) for i in (1, 4, 6, 16)] == [
+        "Mine ExtraLight", "Mine ExtraLight Italic", "Mine-ExtraLightItalic", "Mine"]
+
+
+def test_suffix_reaches_abbreviated_instance_and_cff_names(tmp_path):
+    for cff in (True, False):
+        path = cff_and_instances(tmp_path / f"{cff}.ttf", cff)
+        t = TTFont(path)
+        for rec in t["name"].names:
+            if rec.nameID == 16:
+                rec.string = "x"
+        t["name"].setName("Old Serif Display", 16, 3, 1, 0x409)
+        t["name"].setName("Display Bold", 17, 3, 1, 0x409)
+        if cff:
+            top = t["CFF "].cff[0]
+            top.FamilyName, top.FullName = "OS Disp", "OS Disp Bold"
+        t.save(path)
+        assert run_suffix(path).returncode == 0
+        t = TTFont(path)
+        assert t["name"].getDebugName(6) == "OldSerifDisplayAlt-DisplayBold"
+        if cff:
+            table = t["CFF "].cff
+            assert list(table.fontNames) == ["OldSerifDisplayAlt-DisplayBold"]
+            assert table[0].FamilyName == "OS Disp Alt"
+            assert table[0].FullName == "OS Disp Bold Alt"
+        else:
+            instance = t["fvar"].instances[0]
+            assert "Alt" in t["name"].getDebugName(instance.postscriptNameID)
+
+
+def run_suffix(path):
+    return subprocess.run([sys.executable, "-I", str(STEP), "--suffix", " Alt", str(path)],
+                          capture_output=True, text=True)
+
+
+@pytest.mark.parametrize("family, legacy, style", [
+    ("IBM Plex Sans Condensed", "IBM Plex Sans Cond ExtLt", "ExtraLight"),
+    ("GeistMono Nerd Font", "GeistMono NF Black", "Black"),
+    ("Noto Sans Imperial Aramaic", "Noto Sans ImpAramaic", "Regular"),
+])
+def test_an_abbreviating_legacy_family_does_not_make_the_typographic_one_broken(
+        tmp_path, family, legacy, style):
+    f = tmp_path / "t.ttf"
+    want = {1: legacy, 2: "Regular", 16: family, 17: style, 21: family, 22: style}
+    font(want).save(f)
+    before = f.read_bytes()
+    r = run(f)
+    assert "nothing to do" in r.stdout and f.read_bytes() == before, r.stdout + r.stderr

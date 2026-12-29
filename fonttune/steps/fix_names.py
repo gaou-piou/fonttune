@@ -21,10 +21,13 @@ both are visible from fontconfig:
    exact: copy the bytes of 1 and 2 into 16 and 17, and likewise 21/22, for each
    platform/encoding/language that has a broken record.
 
-   Only broken records are touched. A font whose nameID 16 is a clean root of its
-   nameID 1 (Raveo, Inter: "Raveo Nerd Font Propo" over "Raveo Nerd Font Propo
-   Medium" / "Italic", with 17 = "Medium Italic") has a real typographic family
-   and keeps it; copying 1/2 over it would split a family of 84 styles into 84.
+   Only records that show corruption are touched: empty, control characters,
+   U+FFFD, or no ASCII letter at all next to an ASCII nameID 1/2. A typographic
+   family that merely differs from nameID 1 is real and stays, whether nameID 1
+   is under it ("Raveo Nerd Font Propo" / "Raveo Nerd Font Propo Medium") or
+   abbreviates it ("IBM Plex Sans Condensed" / "IBM Plex Sans Cond ExtLt",
+   "GeistMono Nerd Font" / "GeistMono NF Black"); copying 1/2 over it would split
+   one family into one per weight.
 
    This also silently broke the 80-$pkgname.conf shipped with a patched build:
    the family list is read out of the fonts, so it listed the "sage.fill" name
@@ -51,6 +54,7 @@ package does that here rather than with make_features.py --family because one
 build ships up to thirteen families, one suffix each, and because the rename
 must happen even for a family that carries none of the baked features (SF Mono
 has no ss06/cv07/case, but must still not collide with the stock instal).
+Names that abbreviate the family get the suffix too (rename_family).
 
 Usage: fix_names.py [--suffix SUFFIX] FONT [FONT...]
 """
@@ -63,7 +67,7 @@ from fontTools.ttLib import TTFont
 # Long text records: a Mac-Roman copy of one of these is what overflows the table
 LONG_IDS = (10, 13, 14)
 # Records that carry the family name and have to follow a rename
-FAMILY_IDS = (1, 3, 4, 6, 16, 21, 25)
+FAMILY_IDS = (1, 3, 4, 6, 16, 18, 21, 25)
 # pango strips these from the end of a family name and reads them as a style,
 # so a suffix like " Bold" would silently turn into a Bold face instead of a
 # family called "... Bold".
@@ -93,45 +97,32 @@ def _garbage(text, ref=""):
             and not any(ch.isascii() and ch.isalnum() for ch in text))
 
 
-def _intact_family(rec, src):
-    """A typographic family record that FontForge did not mangle: the same text as the
-    RIBBI family (Apple), or a clean root of it ("Raveo Nerd Font Propo" under "Raveo
-    Nerd Font Propo Medium": most families keep their weight and width names in nameID 1
-    and 17). The "sage.fill" garbage is neither."""
-    want, have = rec.toUnicode().casefold(), src.toUnicode().casefold()
-    if _garbage(want, have) or not want.strip() or not have.strip():
-        return False
-    return want == have or have.startswith(want)
-
-
 def repair_typographic_ids(name):
-    """Repair only the records that are broken: a family record (16/21) that is not a
-    clean root of nameID 1 takes 1 and its style record 2; a style record (17/22) with
-    garbage in it is taken from 2 on its own. A real typographic family (nameID 16 a
-    clean root of 1) is left as it is: overwriting it with 1/2 would collapse a family
-    of many styles into one RIBBI family per style."""
+    """Repair only the records that show they are broken: a family record (16/21) that
+    is empty or garbage takes nameID 1 and its style record 2; a style record (17/22)
+    with garbage in it is taken from 2 on its own. Everything else is left as it is:
+    a typographic family need not be spelled like nameID 1, which abbreviates it in
+    many fonts ("IBM Plex Sans Cond ExtLt" under "IBM Plex Sans Condensed"), and
+    overwriting it with 1/2 would split the family into one family per weight."""
     fixed = []
     by_key = {}
     for rec in name.names:
         by_key.setdefault((rec.platformID, rec.platEncID, rec.langID), {})[rec.nameID] = rec
-    win = by_key.get((3, 1, 0x409), {})
+
+    def text(rec):
+        return rec.toUnicode(errors="replace")      # undecodable bytes show as U+FFFD
+
     for key, ids in by_key.items():
         for fam_id, sub_id in ((16, 17), (21, 22)):
             fam, src = ids.get(fam_id), ids.get(1)
-            fam_broken = fam is not None and src is not None and not _intact_family(fam, src)
-            wf, ws = win.get(fam_id), win.get(1)
-            if fam_broken and key != (3, 1, 0x409) and wf is not None and ws is not None \
-                    and _intact_family(wf, ws) and not _garbage(fam.toUnicode(), src.toUnicode()):
-                # the Windows records are sound and this platform's differ only in spelling
-                # (Nerd Fonts writes "GeistMono NF" in one and "GeistMono Nerd Font" in the
-                # other): not FontForge's garbage, so leave it
-                fam_broken = False
+            fam_broken = fam is not None and src is not None \
+                and (not text(fam).strip() or _garbage(text(fam), text(src)))
             for want, source in ((fam_id, 1), (sub_id, 2)):
                 rec, srec = ids.get(want), ids.get(source)
                 if rec is None or srec is None or rec.string == srec.string:
                     continue
-                if fam_broken or _garbage(rec.toUnicode(), srec.toUnicode()):
-                    fixed.append((want, key, rec.toUnicode()[:40]))
+                if fam_broken or _garbage(text(rec), text(srec)):
+                    fixed.append((want, key, text(rec)[:40]))
                     rec.string = srec.string
     return fixed
 
@@ -152,51 +143,146 @@ def drop_duplicate_mac_records(name):
     return dropped
 
 
-PS_IDS = (3, 6, 25)  # unique ID, PostScript name, variations PostScript prefix: no spaces
+PS_MAX = 63          # length of a PostScript name (nameID 6)
+STYLE_LINKS = {"regular", "italic", "bold", "oblique"}       # what nameID 2 may hold
 
 
-def replace_family(text, spaced, nospace, postscript):
-    """Replace the family in one string in a single pass, so a replacement is
-    never matched again (base 'Inter' -> 'Inter Alt' must not become 'InterAlt Alt').
-    When both spellings are the same string, PostScript-like names get the one
-    without spaces and the others the spaced one."""
-    pairs = [spaced, nospace] if postscript else [nospace, spaced]
-    table = dict(pairs)
-    pat = re.compile("|".join(re.escape(k) for k in sorted(table, key=len, reverse=True)))
-    return pat.sub(lambda m: table[m.group()], text)
+def ps_chars(text):
+    """text reduced to what a PostScript name may hold: printable ASCII, no spaces."""
+    return "".join(c for c in text if "!" <= c <= "~" and c not in "[](){}<>/%")
+
+
+def ps_fit(family, tail):
+    """A PostScript name ending in tail; what is too long is cut off the family."""
+    return family[:max(PS_MAX - len(tail), 0)] + tail
 
 
 def rename_family(font, base, new):
     """Rename the family base to new everywhere it stands for the family: the name
     table (with the PostScript names of a variable font's instances) and the CFF
-    table, which has its own copy."""
-    spaced = (base, new)
-    nospace = (base.replace(" ", ""), new.replace(" ", ""))
-    instances = {i.postscriptNameID for i in font["fvar"].instances} - {0xFFFF} \
-        if "fvar" in font else set()
-    for rec in font["name"].names:
-        if rec.nameID not in FAMILY_IDS and rec.nameID not in instances:
+    table, which has its own copy.
+
+    Text that spells the family out has it replaced. Fonts also abbreviate it
+    ("IBM Plex Sans Cond ExtLt" under "IBM Plex Sans Condensed", PostScript
+    "Adwaita-Mono" for "Adwaita Mono"), and that must not keep the old name: when new
+    is base plus a suffix the suffix is appended, otherwise the name is built from new
+    and the style. PostScript names are always built from new and the style."""
+    if base == new:
+        return
+    name = font["name"]
+    nobase, nonew = base.replace(" ", ""), ps_chars(new)
+    suffix = new[len(base):] if new.startswith(base) else None
+    old = {(r.nameID, r.platformID, r.platEncID, r.langID): r.toUnicode(errors="replace")
+           for r in name.names}
+
+    def spelled(text):
+        return base in text or nobase in text
+
+    def replace(text, postscript, extra=()):
+        """Replace the family in one pass, so a replacement is never matched again
+        (base 'Inter' -> 'Inter Alt' must not become 'InterAlt Alt'). When both
+        spellings are the same string, PostScript-like text gets the one without
+        spaces and the rest the spaced one."""
+        pairs = [(base, new), (nobase, nonew)]
+        table = dict(pairs if postscript else pairs[::-1])
+        table.update(extra)
+        pat = re.compile("|".join(re.escape(k) for k in sorted(table, key=len, reverse=True) if k))
+        return pat.sub(lambda m: table[m.group()], text)
+
+    def near(nid, key):
+        """The record of the same platform and language, else the English one."""
+        return old.get((nid, *key)) or name.getDebugName(nid)
+
+    def style(key):
+        return near(17, key) or near(2, key) or "Regular"
+
+    def ps_built(style_name):
+        return ps_fit(nonew, "-" + (ps_chars(style_name) or "Regular"))
+
+    def ps_renamed(text, style_name):
+        if not spelled(text):
+            return ps_built(style_name)
+        out = replace(text, True)
+        if len(out) <= PS_MAX:
+            return out
+        head, dash, tail = out.partition("-")
+        if suffix is not None and head.endswith(ps_chars(suffix)):
+            return ps_fit(head[:-len(ps_chars(suffix))], ps_chars(suffix) + dash + tail)
+        return ps_fit(head, dash + tail)
+
+    def family_renamed(text, key):
+        if spelled(text):
+            return replace(text, False)
+        if suffix is not None:
+            return text + suffix
+        # the RIBBI family is the family plus whatever nameID 2 cannot say
+        extra = [w for w in style(key).split() if w.lower() not in STYLE_LINKS]
+        return " ".join([new, *extra])
+
+    def full_renamed(text, key):
+        if spelled(text):
+            return replace(text, False)
+        legacy = old.get((1, *key))
+        if legacy and text.startswith(legacy):
+            return family_renamed(legacy, key) + text[len(legacy):]
+        return text + suffix if suffix is not None else f"{new} {style(key)}"
+
+    # one PostScript name for all platforms: nameID 6 must agree between them
+    old_ps = name.getDebugName(6)
+    new_ps = ps_renamed(old_ps, style((3, 1, 0x409))) if old_ps else None
+    ps_pair = {old_ps: new_ps} if old_ps else {}
+    instances = {i.postscriptNameID: name.getDebugName(i.subfamilyNameID) or "Regular"
+                 for i in font["fvar"].instances} if "fvar" in font else {}
+    for nid in (0xFFFF, 6):
+        instances.pop(nid, None)
+
+    for rec in name.names:
+        nid, key = rec.nameID, (rec.platformID, rec.platEncID, rec.langID)
+        if nid not in FAMILY_IDS and nid not in instances:
             continue
-        old = rec.toUnicode()
-        text = replace_family(old, spaced, nospace, rec.nameID in PS_IDS or rec.nameID in instances)
-        if text != old:
+        was = old[(nid, *key)]
+        if nid in instances:
+            text = ps_renamed(was, instances[nid])
+        elif nid == 6:
+            text = ps_renamed(was, style((3, 1, 0x409)))
+        elif nid == 25:
+            text = replace(was, True) if spelled(was) else nonew
+        elif nid == 3:
+            text = replace(was, True, ps_pair)
+            if text == was:
+                text = f"{was};{new_ps or nonew}"
+        elif nid in (4, 18):
+            text = full_renamed(was, key)
+        else:
+            text = family_renamed(was, key)
+        if text != was:
             rec.string = text.encode(rec.getEncoding(), errors="replace")
 
     if "CFF " not in font:          # CFF2 carries no names
         return
     cff = font["CFF "].cff
 
-    def renamed(text, postscript):
-        out = replace_family(text, spaced, nospace, postscript)
-        return out.encode("latin-1", errors="replace").decode("latin-1")    # all CFF can hold
-    cff.fontNames = [renamed(n, True) for n in cff.fontNames]
+    def latin(text):                # all CFF can hold
+        return text.encode("latin-1", errors="replace").decode("latin-1")
+
+    def cff_ps(text):
+        if text in ps_pair:
+            return new_ps
+        if spelled(text):
+            return replace(text, True, ps_pair)
+        return ps_built(style((3, 1, 0x409)))
+
+    cff.fontNames = [latin(cff_ps(n)) for n in cff.fontNames]
+    english = (3, 1, 0x409)
     for top in cff.topDictIndex:
-        for key, postscript in (("FamilyName", False), ("FullName", False)):
-            if key in top.rawDict or key in vars(top):
-                setattr(top, key, renamed(getattr(top, key), postscript))
+        for field, renamed in (("FamilyName", family_renamed), ("FullName", full_renamed)):
+            if field in top.rawDict or field in vars(top):
+                setattr(top, field, latin(renamed(getattr(top, field), english)))
         for sub in getattr(top, "FDArray", []):     # CID-keyed: each FontDict is named too
             if "FontName" in sub.rawDict or "FontName" in vars(sub):
-                sub.FontName = renamed(sub.FontName, True)
+                was = sub.FontName
+                sub.FontName = latin(replace(was, True, ps_pair) if spelled(was)
+                                     else was + ps_chars(suffix or new))
 
 
 def suffix_family(font, suffix):
