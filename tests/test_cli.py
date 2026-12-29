@@ -1293,3 +1293,12 @@ def test_auto_sizes_read_font_names_with_variations(monkeypatch, value, size):
                         lambda key: f"'{value}'" if key == "font-name" else "1.0")
     assert system.font_pt() == size and system.auto_pt() == size
     assert system.auto_ppem() == round(size * 96 / 72, 4)
+
+
+@pytest.mark.parametrize("trak", ["stat", ""])
+def test_advice_does_not_promise_a_trak_table_that_a_patcher_drops(trak):
+    from fonttune import advice
+    from fonttune.cli import DEFAULTS
+    state = {"firefox": {}, "chromium_flag_files": [], "gtk": {}, "rendering": "automatic"}
+    text = " ".join(advice.render({**DEFAULTS, "trak": trak}, hs="slight", state=state).split())
+    assert "FontForge" in text and "Nerd Fonts" in text, text

@@ -192,16 +192,18 @@ def advice(cfg, hs=None, has_trak=True, state=None):
     if _on(cfg["even_spacing"]):
         add("browser", "even spacing only shows with subpixel positioning on, hence the above")
     t = str(cfg["trak"])
+    rewritten = ("a tool that rewrites the font afterwards (FontForge, so Nerd Fonts patching) "
+                 "drops the table: only a baked choice (auto, usage, a size) survives that")
     if t == "stat":
         add("browser", "trak kept with STAT: HarfBuzz apps apply it at the requested size; "
-                       "Firefox's own trak path is bypassed")
+                       f"Firefox's own trak path is bypassed. But {rewritten}")
     elif t == "usage":
         add("system", "trak baked per family at the size GNOME uses it (the build log says "
                       "which): after changing the interface, document or monospace font size, "
                       "rebuild the package to follow it")
     elif t == "" and has_trak:
         add("browser", "trak untouched: Firefox applies it about 5x too strongly, "
-                       "other programs differ; strip or stat makes them agree")
+                       f"other programs differ; strip or stat makes them agree. And {rewritten}")
     if _on(cfg["features"]):
         add("system", "the features are in the fonts now: fontfeatures entries for them in "
                       "~/.config/fontconfig/fonts.conf are redundant (harmless)")

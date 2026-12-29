@@ -145,6 +145,11 @@ Regular's x-height change at the interface size under hintslight.
 `fonttune run --config FILE --in-place [--only|--skip steps] FONT...` applies them.
 `FONTTUNE_<KEY>` environment variables (e.g. `FONTTUNE_OTF2TTF=true`) answer a question
 without asking. `trak` is empty, `strip`, `stat`, `auto` (bake at the GNOME interface font size, read when it runs), `usage` or a point size to bake.
+Empty and `stat` only keep the table (and add `STAT`): a tool that rewrites the font
+afterwards drops it. FontForge does, so after Nerd Fonts patching a package that ran `weights,trak`
+first ships no tracking unless it copies `trak` (with the name records its tracks refer to) from
+the unpatched font back and runs `--only trak` again. `strip`, `auto`, `usage` and a size are in
+the advances and survive.
 `usage` bakes each family at the size GNOME uses it: `font-name`, `document-font-name` or
 `monospace-font-name` (x text-scaling-factor, in that order when a family is in two), also
 for families that extend a set one (`SF Pro Text` under `SF Pro`); others get the
