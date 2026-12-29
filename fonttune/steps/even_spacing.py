@@ -7,7 +7,11 @@ chosen scripts this measures the area between the outlines inside a zone (x-heig
 cap height), clamps each side's profile at a depth so open shapes (ς, λ, c, ε) are not
 over-credited, and adds a kern lookup moving each pair towards the median gap.
 Accented letters share the correction of their base letter (class kerning), and the
-font's own kerning is kept and pairs it already kerns are left alone.
+font's own kerning is kept: a glyph pair it already kerns is left alone. A negative
+correction is limited by the full-height outlines of the two glyphs it applies to (at
+every master of a variable font), so no pair that was clear comes closer than 10
+units/1000 em. Legacy 'kern' table kerning is copied into GPOS where the new feature
+would otherwise hide it from shapers.
 
   even_spacing.py [--script latin,greek,cyrillic|all] [--ppem 16] [--report PAIRS]
                   [--stats] -o OUTDIR FONT...
@@ -16,20 +20,22 @@ Calibration: depth and strength are fitted per font to the pairs the designer ke
 by hand (the metric should ask for roughly those kerns); --max/--min follow the target
 size (1 px / 0.1 px). Any of --depth --strength --max --min overrides its fit.
 """
-import argparse, os, statistics, unicodedata
+import argparse, itertools, math, operator, os, statistics, unicodedata
 from fontTools.ttLib import TTFont, newTable
 from fontTools.pens.basePen import BasePen
-from fontTools.otlLib.builder import buildPairPosClassesSubtable, buildValue
+from fontTools.otlLib.builder import (buildPairPosClassesSubtable, buildPairPosGlyphsSubtable,
+                                     buildValue)
 from fontTools.ttLib.tables import otTables as ot
 
 SCRIPTS = ("latin", "greek", "cyrillic")
+TAGS = {"latin": "latn", "greek": "grek", "cyrillic": "cyrl"}
+CLEARANCE = 0.01        # of the em: what a correction must leave between two outlines
 
 
 def base_letters(cmap, script):
     """{base codepoint: [member codepoints]} for lowercase and uppercase letters."""
     out = {"lower": {}, "upper": {}}
     for cp in cmap:
-        if cp > 0x24F and script == "latin": continue
         ch = chr(cp)
         cat = unicodedata.category(ch)
         if cat not in ("Ll", "Lu"): continue
@@ -39,6 +45,7 @@ def base_letters(cmap, script):
         d = unicodedata.normalize("NFD", ch)
         if unicodedata.decomposition(ch).startswith("<"): continue   # ligatures etc
         b = ord(d[0])
+        if script == "latin" and cp > 0x24F: continue
         if b not in cmap or unicodedata.category(chr(b)) != cat: continue
         out["lower" if cat == "Ll" else "upper"].setdefault(b, []).append(cp)
     for k in out:   # base letter first, only keep groups whose base is itself a letter
@@ -87,27 +94,211 @@ def clamp(P, depth):
     return [min(lim, v) if v is not None else lim for v in P]
 
 
-def kern_lookup(gpos):
-    fr = [x for x in gpos.FeatureList.FeatureRecord if x.FeatureTag == "kern"]
-    subs = []
-    for i in sorted({i for x in fr for i in x.Feature.LookupListIndex}):
+def pairpos_reader(gpos, lookups):
+    """k(left, right) -> (XAdvance, varies) that these GPOS lookups give the pair, as
+    a shaper applies them: the first subtable of a lookup that covers the pair wins,
+    and the lookups add up. `varies`: the value has variation deltas."""
+    tables = []
+    for i in sorted(lookups):
+        subs = []
         for st in gpos.LookupList.Lookup[i].SubTable:
             st = getattr(st, "ExtSubTable", st)
-            if hasattr(st, "Coverage") and hasattr(st, "Format") and (
-                    hasattr(st, "PairSet") or hasattr(st, "Class1Record")): subs.append(st)
+            if st.__class__.__name__ != "PairPos": continue
+            subs.append((st, {g: n for n, g in enumerate(st.Coverage.glyphs)}, {}))
+        if subs: tables.append(subs)
+
     def k(a, b):
-        tot = 0
-        for st in subs:
-            if a not in st.Coverage.glyphs: continue
-            if st.Format == 1:
-                for r in st.PairSet[st.Coverage.glyphs.index(a)].PairValueRecord:
-                    if r.SecondGlyph == b and r.Value1: tot += getattr(r.Value1, "XAdvance", 0) or 0
-            else:
-                v = st.Class1Record[st.ClassDef1.classDefs.get(a, 0)].Class2Record[
-                    st.ClassDef2.classDefs.get(b, 0)].Value1
-                if v: tot += getattr(v, "XAdvance", 0) or 0
-        return tot
+        total, varies = 0, False
+        for subs in tables:
+            for st, cov, sets in subs:
+                n = cov.get(a)
+                if n is None: continue
+                if st.Format == 1:
+                    if n not in sets:
+                        sets[n] = {}
+                        for r in st.PairSet[n].PairValueRecord: sets[n].setdefault(r.SecondGlyph, r.Value1)
+                    if b not in sets[n]: continue
+                    v = sets[n][b]
+                else:
+                    v = st.Class1Record[st.ClassDef1.classDefs.get(a, 0)].Class2Record[
+                        st.ClassDef2.classDefs.get(b, 0)].Value1
+                if v is not None:
+                    total += getattr(v, "XAdvance", 0) or 0
+                    varies |= getattr(getattr(v, "XAdvDevice", None), "DeltaFormat", 0) == 0x8000
+                break
+        return total, varies
     return k
+
+
+def langsystems(script):
+    """Every LangSys of a GPOS Script, the default one first."""
+    return [ls for ls in [script.DefaultLangSys, *(r.LangSys for r in script.LangSysRecord)] if ls]
+
+
+def kern_indices(gpos, ls):
+    """The kern lookups a language system switches on."""
+    recs = gpos.FeatureList.FeatureRecord
+    used = [*ls.FeatureIndex, *([ls.ReqFeatureIndex] if ls.ReqFeatureIndex != 0xFFFF else [])]
+    return {i for n in used if recs[n].FeatureTag == "kern" for i in recs[n].Feature.LookupListIndex}
+
+
+def has_kern_feature(gpos, ls):
+    recs = gpos.FeatureList.FeatureRecord
+    used = [*ls.FeatureIndex, *([ls.ReqFeatureIndex] if ls.ReqFeatureIndex != 0xFFFF else [])]
+    return any(recs[n].FeatureTag == "kern" for n in used)
+
+
+def script_systems(gpos, tag):
+    """The language systems a shaper may use for text of script `tag`."""
+    if gpos is None or gpos.ScriptList is None or gpos.FeatureList is None: return []
+    recs = {r.ScriptTag: r.Script for r in gpos.ScriptList.ScriptRecord}
+    return next((langsystems(recs[t]) for t in (tag, "DFLT", "dflt", "latn") if t in recs), [])
+
+
+class Unconvertible(Exception):
+    pass
+
+
+def legacy_pairs(f):
+    """{(left, right): value} of the 'kern' table as HarfBuzz applies it to
+    horizontal text; Unconvertible when it cannot be read in full."""
+    if "kerx" in f: raise Unconvertible("kerx table")
+    out = {}
+    if "kern" not in f: return out
+    apple = f["kern"].version == 1.0 if hasattr(f["kern"], "version") else False
+    if not hasattr(f["kern"], "kernTables"): raise Unconvertible("unreadable kern table")
+    for st in f["kern"].kernTables:
+        if not hasattr(st, "kernTable"): raise Unconvertible("kern subtable that cannot be read")
+        c = st.coverage
+        if apple:
+            if c & 0x80: continue                       # vertical
+            if c & 0x60: raise Unconvertible("cross-stream or variation kern subtable")
+        else:
+            if not c & 1: continue                      # vertical
+            if c & 6: raise Unconvertible("minimum or cross-stream kern subtable")
+        for pair, v in st.kernTable.items():
+            out[pair] = v if not apple and c & 8 else out.get(pair, 0) + v
+    return {p: v for p, v in out.items() if v}
+
+
+def closure(f, codepoints):
+    """Glyphs text of these characters can be shaped into (cmap, then GSUB)."""
+    from fontTools import subset
+    cmap = f.getBestCmap()
+    s = subset.Subsetter()
+    s.glyphs = {cmap[c] for c in codepoints if c in cmap}
+    if "GSUB" in f and s.glyphs: f["GSUB"].closure_glyphs(s)
+    return s.glyphs
+
+
+def existing_kerning(f, scripts):
+    """(kern(left, right) -> (value, varies) for the pairs of `scripts`,
+    legacy pairs to copy into GPOS)."""
+    gpos = f["GPOS"].table if "GPOS" in f else None
+    hidden = gpos is None or gpos.ScriptList is None or not gpos.ScriptList.ScriptRecord or any(
+        not has_kern_feature(gpos, ls) for r in gpos.ScriptList.ScriptRecord
+        for ls in langsystems(r.Script))
+    # a shaper reads 'kern' exactly where GPOS has no kern feature
+    pairs = legacy_pairs(f) if hidden and ("kern" in f or "kerx" in f) else {}
+    if pairs:
+        rtl = closure(f, [c for c in f.getBestCmap() if unicodedata.bidirectional(chr(c)) in ("R", "AL")])
+        if any(a in rtl or b in rtl for a, b in pairs):
+            raise Unconvertible("kern pairs of right-to-left glyphs")
+    sources = []
+    for script in scripts:
+        for ls in script_systems(gpos, TAGS[script]) or [None]:
+            src = frozenset(kern_indices(gpos, ls)) if ls and has_kern_feature(gpos, ls) else None
+            if src not in sources: sources.append(src)
+    readers = [(lambda a, b: (pairs.get((a, b), 0), False)) if src is None
+               else pairpos_reader(gpos, src) for src in sources]
+
+    def kern(a, b):
+        value, varies = 0, False
+        for read in readers:
+            v, d = read(a, b)
+            value = value or v
+            varies |= d
+        return value, varies
+    return kern, pairs
+
+
+def masters(f):
+    """Normalized locations at which the outlines of a variable font can be at an
+    extreme: the default and every combination of the axis values its deltas use."""
+    if "fvar" not in f: return [None]
+    tags = [a.axisTag for a in f["fvar"].axes]
+    regions = []                                    # {tag: (start, peak, end)}
+    if "gvar" in f:
+        for variations in f["gvar"].variations.values():
+            regions += [v.axes for v in variations]
+    if "CFF2" in f:
+        store = getattr(f["CFF2"].cff.topDictIndex[0], "VarStore", None)
+        for r in (store.otVarStore.VarRegionList.Region if store is not None else []):
+            regions.append({t: (a.StartCoord, a.PeakCoord, a.EndCoord)
+                            for t, a in zip(tags, r.VarRegionAxis) if a.PeakCoord})
+    values = {t: {0.0} for t in tags}
+    peaks = {()}
+    for axes in regions:
+        for t, triple in axes.items(): values[t].update(triple)
+        peaks.add(tuple(sorted((t, v[1]) for t, v in axes.items())))
+    if math.prod(len(v) for v in values.values()) <= 64:
+        locs = [dict(zip(tags, c)) for c in itertools.product(*(sorted(values[t]) for t in tags))]
+    else:       # many axes: the masters themselves and the corners of the design space
+        ends = [sorted({min(values[t]), max(values[t])}) for t in tags]
+        locs = [dict(p) for p in sorted(peaks)] + [dict(zip(tags, c)) for c in itertools.product(*ends)]
+    return locs
+
+
+def extents(gs, name, band):
+    """Full-height outline profile: (first band, left ink edges, right margins) in
+    horizontal bands of `band` units; inf where a band has no ink."""
+    pen = Flat(gs); gs[name].draw(pen)
+    lo, hi = {}, {}
+    for (x0, y0), (x1, y1) in pen.segs:
+        bottom, top = sorted((y0, y1))
+        for i in range(math.floor(bottom / band), math.floor(top / band) + 1):
+            if y0 == y1:
+                xs = (x0, x1)
+            else:
+                xs = [x0 + (y - y0) * (x1 - x0) / (y1 - y0)
+                      for y in (max(bottom, i * band), min(top, (i + 1) * band))]
+            lo[i] = min(lo.get(i, math.inf), *xs)
+            hi[i] = max(hi.get(i, -math.inf), *xs)
+    if not lo: return 0, [], [], math.inf, math.inf
+    first, adv = min(lo), gs[name].width
+    rows = range(first, max(lo) + 1)
+    L = [lo.get(i, math.inf) for i in rows]
+    R = [adv - hi[i] if i in hi else math.inf for i in rows]
+    return first, L, R, min(L), min(R)
+
+
+class Outlines:
+    """How far two glyphs may move together before their outlines get too close."""
+    def __init__(self, f):
+        upm = f["head"].unitsPerEm
+        self.band, self.clear = upm / 250, upm * CLEARANCE
+        self.sets = [f.getGlyphSet(location=loc, normalized=True) if loc is not None else f.getGlyphSet()
+                     for loc in masters(f)]
+        self.cache = [{} for _ in self.sets]
+
+    def get(self, n, name):
+        if name not in self.cache[n]:
+            self.cache[n][name] = extents(self.sets[n], name, self.band)
+        return self.cache[n][name]
+
+    def limit(self, left, right, d):
+        """`d` (negative) raised so that at no master the pair ends up closer than
+        the clearance; a pair already closer than that is not tightened."""
+        low = d
+        for n in range(len(self.sets)):
+            a0, _, aR, _, amin = self.get(n, left)
+            b0, bL, _, bmin, _ = self.get(n, right)
+            if amin + bmin + low >= self.clear: continue
+            start, end = max(a0, b0), min(a0 + len(aR), b0 + len(bL))
+            if start >= end: continue
+            dist = min(map(operator.add, aR[start - a0:end - a0], bL[start - b0:end - b0]))
+            if dist + low < self.clear: low = min(0, self.clear - dist)
+        return d if low == d else math.ceil(low)
 
 
 def raw_gaps(prof, depth, top, kern, cmap):
@@ -120,7 +311,7 @@ def raw_gaps(prof, depth, top, kern, cmap):
         if l == 0x3C2: continue              # final sigma: no right neighbour
         for r in cl:
             g = sum(x + y for x, y in zip(cl[l][1], cl[r][0])) / len(cl[l][1])
-            out[l, r] = (g, kern(cmap[l], cmap[r]))
+            out[l, r] = (g, kern(cmap[l], cmap[r])[0])
     return out
 
 
@@ -149,16 +340,19 @@ def calibrate(blocks, kern, cmap, a):
     return best
 
 
-def ensure_kern_feature(f):
-    """Give the font a GPOS 'kern' feature when it has none (no GPOS table at all, or
-    a GPOS with no features, as GFS Neohellenic Bold ships), switched on in the default
-    language system of every script. Returns the GPOS table."""
+def new_lookup(gpos, subtables, flag=0):
+    lk = ot.Lookup(); lk.LookupType = 2; lk.LookupFlag = flag
+    lk.SubTable = subtables; lk.SubTableCount = len(subtables)
+    gpos.LookupList.Lookup.append(lk); gpos.LookupList.LookupCount = len(gpos.LookupList.Lookup)
+    return gpos.LookupList.LookupCount - 1
+
+
+def ensure_tables(f):
+    """The GPOS table, with script, feature and lookup lists and a DFLT script."""
     if "GPOS" not in f:
         f["GPOS"] = newTable("GPOS"); f["GPOS"].table = gpos = ot.GPOS()
         gpos.Version = 0x00010000
-        gpos.ScriptList = ot.ScriptList(); gpos.ScriptList.ScriptRecord = []
-        gpos.FeatureList = ot.FeatureList(); gpos.FeatureList.FeatureRecord = []
-        gpos.LookupList = ot.LookupList(); gpos.LookupList.Lookup = []
+        gpos.ScriptList = gpos.FeatureList = gpos.LookupList = None
     gpos = f["GPOS"].table
     if gpos.ScriptList is None:
         gpos.ScriptList = ot.ScriptList(); gpos.ScriptList.ScriptRecord = []
@@ -167,30 +361,70 @@ def ensure_kern_feature(f):
     if gpos.LookupList is None:
         gpos.LookupList = ot.LookupList(); gpos.LookupList.Lookup = []
     gpos.LookupList.LookupCount = len(gpos.LookupList.Lookup)
-    gpos.ScriptList.ScriptCount = len(gpos.ScriptList.ScriptRecord)
-    if any(fr.FeatureTag == "kern" for fr in gpos.FeatureList.FeatureRecord):
-        return gpos
-    if not gpos.ScriptList.ScriptRecord:      # DFLT/dflt, so every script falls back to it
-        ls = ot.LangSys(); ls.LookupOrder = None; ls.ReqFeatureIndex = 0xFFFF
-        ls.FeatureIndex = []; ls.FeatureCount = 0
-        sc = ot.Script(); sc.DefaultLangSys = ls; sc.LangSysRecord = []
+    scripts = gpos.ScriptList.ScriptRecord
+    by_tag = {r.ScriptTag: r.Script for r in scripts}
+    if "DFLT" not in by_tag:
+        # every script without a record of its own lands here: keep what it got
+        # from the shaper's next fallback (dflt, then latn)
+        old = next((by_tag[t].DefaultLangSys for t in ("dflt", "latn") if t in by_tag), None)
+        sc = ot.Script(); sc.DefaultLangSys = empty_langsys(old); sc.LangSysRecord = []
         rec = ot.ScriptRecord(); rec.ScriptTag = "DFLT"; rec.Script = sc
-        gpos.ScriptList.ScriptRecord.append(rec); gpos.ScriptList.ScriptCount = 1
-    feat = ot.Feature(); feat.FeatureParams = None; feat.LookupListIndex = []; feat.LookupCount = 0
-    rec = ot.FeatureRecord(); rec.FeatureTag = "kern"; rec.Feature = feat
-    # the feature list stays sorted by tag (the spec asks for it): insert, renumber
-    recs = gpos.FeatureList.FeatureRecord
-    pos = next((i for i, r in enumerate(recs) if r.FeatureTag > "kern"), len(recs))
-    recs.insert(pos, rec)
-    gpos.FeatureList.FeatureCount = len(recs)
-    for sr in gpos.ScriptList.ScriptRecord:
-        langs = [sr.Script.DefaultLangSys] + [lr.LangSys for lr in sr.Script.LangSysRecord]
-        for ls in langs:
-            if ls is None: continue
-            ls.FeatureIndex = [i + (i >= pos) for i in ls.FeatureIndex] + [pos]
-            ls.FeatureCount = len(ls.FeatureIndex)
-            if ls.ReqFeatureIndex != 0xFFFF and ls.ReqFeatureIndex >= pos: ls.ReqFeatureIndex += 1
+        scripts.insert(0, rec)
+    for r in scripts:
+        if r.Script.DefaultLangSys is None: r.Script.DefaultLangSys = empty_langsys()
+    gpos.ScriptList.ScriptCount = len(scripts)
     return gpos
+
+
+def empty_langsys(copy=None):
+    ls = ot.LangSys(); ls.LookupOrder = None
+    ls.ReqFeatureIndex = copy.ReqFeatureIndex if copy else 0xFFFF
+    ls.FeatureIndex = list(copy.FeatureIndex) if copy else []
+    ls.FeatureCount = len(ls.FeatureIndex)
+    return ls
+
+
+def variation_substitutions(gpos):
+    fv = getattr(gpos, "FeatureVariations", None)
+    return [s for r in (fv.FeatureVariationRecord if fv else [])
+            for s in r.FeatureTableSubstitution.SubstitutionRecord]
+
+
+def add_kerning(f, subtables, legacy):
+    """Add a kern lookup that every script and language system applies, plus the
+    `legacy` pairs for those that had no GPOS kern feature (they read 'kern')."""
+    gpos = ensure_tables(f)
+    old = []
+    if legacy:
+        values = {p: (buildValue({"XAdvance": v}), None) for p, v in legacy.items()}
+        # IgnoreMarks, as shapers apply the 'kern' table
+        old = [new_lookup(gpos, [buildPairPosGlyphsSubtable(values, f.getReverseGlyphMap())], 8)]
+    mine = new_lookup(gpos, subtables)
+    recs = gpos.FeatureList.FeatureRecord
+    systems = [ls for r in gpos.ScriptList.ScriptRecord for ls in langsystems(r.Script)]
+    without = [ls for ls in systems if not has_kern_feature(gpos, ls)]
+    subs = variation_substitutions(gpos)
+    kerns = [r.Feature for r in recs if r.FeatureTag == "kern"]
+    kerns += [s.Feature for s in subs if recs[s.FeatureIndex].FeatureTag == "kern"]
+    for feature in {id(x): x for x in kerns}.values():
+        feature.LookupListIndex.append(mine); feature.LookupCount = len(feature.LookupListIndex)
+    if without:
+        feat = ot.Feature(); feat.FeatureParams = None
+        feat.LookupListIndex = [*old, mine]; feat.LookupCount = len(feat.LookupListIndex)
+        rec = ot.FeatureRecord(); rec.FeatureTag = "kern"; rec.Feature = feat
+        # the feature list stays sorted by tag (the spec asks for it): insert, renumber
+        pos = next((i for i, r in enumerate(recs) if r.FeatureTag > "kern"), len(recs))
+        recs.insert(pos, rec)
+        for ls in {id(x): x for x in systems}.values():
+            ls.FeatureIndex = [i + (i >= pos) for i in ls.FeatureIndex]
+            if ls.ReqFeatureIndex != 0xFFFF and ls.ReqFeatureIndex >= pos: ls.ReqFeatureIndex += 1
+        for s in subs:
+            s.FeatureIndex += s.FeatureIndex >= pos
+        for ls in {id(x): x for x in without}.values():
+            ls.FeatureIndex.append(pos)
+        for ls in systems:
+            ls.FeatureCount = len(ls.FeatureIndex)
+    gpos.FeatureList.FeatureCount = len(recs)
 
 
 def process(path, a):
@@ -201,10 +435,12 @@ def process(path, a):
     zone = {"lower": getattr(os2, "sxHeight", 0) or upm // 2,
             "upper": getattr(os2, "sCapHeight", 0) or int(upm * .7)}
     sc = upm / 1000
-    has_kern = "GPOS" in f and any(fr.FeatureTag == "kern" for fr in f["GPOS"].table.FeatureList.FeatureRecord)
-    gpos = f["GPOS"].table if "GPOS" in f else None
-    kern = kern_lookup(gpos) if has_kern else (lambda a, b: 0)
     scripts = SCRIPTS if a.script == "all" else a.script.split(",")
+    try:
+        kern, legacy = existing_kerning(f, scripts)
+    except Unconvertible as e:
+        print(f"==> even_spacing: {os.path.basename(path)}: skipped, its own kerning cannot be "
+              f"moved to GPOS ({e}) and would be lost"); return
     blocks, members = [], []      # blocks: (profiles, zone height); members: base -> glyph set
     for script in scripts:
         for case, groups in base_letters(cmap, script).items():
@@ -238,7 +474,8 @@ def process(path, a):
                 keep = tuple(g for g in gl if own[side].setdefault(g, (id(mem), b)) == (id(mem), b))
                 if keep: ms[side][b] = keep
         memside.append(ms)
-    pairs = {}; before, after = [], []
+    pairs = {}; exceptions = {}; before, after = [], []
+    outlines = Outlines(f); corrected = 0
     for (prof, top), mem, (ml, mr) in zip(blocks, members, memside):
         g = raw_gaps(prof, depth, top, kern, cmap)
         gap = {k: v[0] + v[1] for k, v in g.items()}
@@ -247,26 +484,36 @@ def process(path, a):
         for (l, r), gv in gap.items():
             d = max(-a.max * sc, min(a.max * sc, (target - gv) * strength))
             if abs(d) < a.min * sc or (l, r) in kerned: d = 0
-            before.append(gv); after.append(gv + d)
-            if d and l in ml and r in mr: pairs[ml[l], mr[r]] = (buildValue({"XAdvance": int(round(d))}), buildValue({}))
+            d = int(round(d)); shown = d
+            if d and l in ml and r in mr:
+                pairs[ml[l], mr[r]] = (buildValue({"XAdvance": d}), None)
+                # the class value holds for every member pair; each one that is
+                # kerned already or has less room gets an exception
+                for g1 in ml[l]:
+                    for g2 in mr[r]:
+                        if any(kern(g1, g2)): v = 0
+                        elif d < 0: v = outlines.limit(g1, g2, d)
+                        else: v = d
+                        if v != d: exceptions[g1, g2] = (buildValue({"XAdvance": v}), None)
+                        corrected += bool(v)
+                        if (g1, g2) == (cmap[l], cmap[r]): shown = v
+            before.append(gv); after.append(gv + shown)
             if a.report and chr(l) + chr(r) in a.report:
-                print(f"  {chr(l)}{chr(r)}: gap {gv:6.1f}  target {target:6.1f}  kern {d:+6.1f}")
+                print(f"  {chr(l)}{chr(r)}: gap {gv:6.1f}  target {target:6.1f}  kern {shown:+6.1f}")
     if a.stats and before:
         print(f"  gap spread (std, units/1000): {statistics.pstdev(before)/sc:.1f} -> "
               f"{statistics.pstdev(after)/sc:.1f}   ({len(pairs)} class pairs)")
     if not a.out: return
-    if pairs:
-        gpos = ensure_kern_feature(f)
-        sub = buildPairPosClassesSubtable(pairs, f.getReverseGlyphMap())
-        lk = ot.Lookup(); lk.LookupType = 2; lk.LookupFlag = 0; lk.SubTable = [sub]; lk.SubTableCount = 1
-        gpos.LookupList.Lookup.append(lk); gpos.LookupList.LookupCount += 1
-        n = gpos.LookupList.LookupCount - 1
-        for fr in gpos.FeatureList.FeatureRecord:
-            if fr.FeatureTag == "kern":
-                fr.Feature.LookupListIndex.append(n); fr.Feature.LookupCount += 1
+    if corrected:
+        glyphs = f.getReverseGlyphMap()
+        # one lookup: the first subtable that has the pair wins, so exceptions go first
+        subtables = [buildPairPosGlyphsSubtable(exceptions, glyphs)] if exceptions else []
+        add_kerning(f, subtables + [buildPairPosClassesSubtable(pairs, glyphs)], legacy)
     os.makedirs(a.out, exist_ok=True)
     f.save(os.path.join(a.out, os.path.basename(path)))
-    print(f"==> even_spacing: {os.path.basename(path)}: {len(pairs)} class-pair corrections")
+    if corrected and legacy:
+        print(f"  copied {len(legacy)} pairs of the legacy kern table into GPOS")
+    print(f"==> even_spacing: {os.path.basename(path)}: {len(pairs) if corrected else 0} class-pair corrections")
 
 
 if __name__ == "__main__":
