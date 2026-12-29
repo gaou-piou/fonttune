@@ -404,7 +404,7 @@ def add_ft_calls(r):
 
 def dropout_control_only(prep):
     """The prep unhinted fonts carry: scan conversion, the same at every units per em."""
-    ops = set(re.findall(r"^([A-Z]+)\[", "\n".join(prep.program.getAssembly()), re.M))
+    ops = set(re.findall(r"^([A-Z0-9]+)\[", "\n".join(prep.program.getAssembly()), re.M))
     return ops <= {"PUSH", "PUSHB", "PUSHW", "NPUSHB", "NPUSHW", "SCANCTRL", "SCANTYPE"}
 
 
@@ -437,8 +437,13 @@ def fitting_upm(font):
 def unscalable(font):
     """The tables that hold font units and cannot be rescaled, as a list to name."""
     found = [tag for tag in ("kerx", "ankr") if tag in font]
-    if "kern" in font and any(not hasattr(t, "kernTable") for t in font["kern"].kernTables):
-        found.append("kern (a subtable format fontTools cannot read)")
+    if "kern" in font:
+        try:            # an unreadable table stays raw bytes, without kernTables
+            readable = all(hasattr(t, "kernTable") for t in font["kern"].kernTables)
+        except Exception:  # noqa: BLE001
+            readable = False
+        if not readable:
+            found.append("kern (fontTools cannot read it)")
     return found
 
 

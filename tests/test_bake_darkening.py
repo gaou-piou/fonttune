@@ -575,6 +575,30 @@ def test_dropout_control_alone_is_not_hinting(tmp_path):
         assert r.returncode == 0 and font["head"].unitsPerEm == 16000 and "prep" in font, r.stdout + r.stderr
 
 
+@pytest.mark.parametrize("opcode", [0x73, 0x13, 0x10, 0x77, 0x8F],
+                         ids=["DELTAC1", "SZP0", "SRP0", "S45ROUND", "unknown"])
+def test_a_prep_that_does_more_than_dropout_control_is_hinting(tmp_path, opcode):
+    path = make_ttf(tmp_path / "t.ttf", scan_prep=True)
+    font = TTFont(path)
+    font["prep"].program.fromBytecode(bytes([0xB8, 0x01, 0xFF, 0x85, 0xB0, 0x00, opcode]))
+    font.save(path)
+    before = path.read_bytes()
+    r = run("--ppem", "14.67", "--no-weight", path)
+    assert r.returncode == 0 and "hint step" in r.stdout and path.read_bytes() == before, r.stdout + r.stderr
+
+
+def test_a_cut_short_kern_table_leaves_the_font_alone(tmp_path):
+    from fontTools.ttLib.tables.DefaultTable import DefaultTable
+    path = make_ttf(tmp_path / "t.ttf")
+    font = TTFont(path)
+    font["kern"] = DefaultTable("kern")
+    font["kern"].data = bytes([0, 0, 0, 1, 0, 0])              # the subtable header stops here
+    font.save(path)
+    before = path.read_bytes()
+    r = run("--ppem", "14.67", path)
+    assert r.returncode == 0 and "kern" in r.stdout and path.read_bytes() == before, r.stdout + r.stderr
+
+
 def test_a_variable_truetype_font_gets_no_weight_and_keeps_its_hints(tmp_path):
     for name, args, said in (("plain.ttf", [], "no weight"), ("hinted.ttf", ["--no-weight"], "variable")):
         path = variable_ttf(tmp_path / name, bytecode=bool(args))
