@@ -284,3 +284,47 @@ def test_hintconf_does_not_call_cff_fonts_autohinted(darken_fonts, tmp_path):
     lines = {ln.split(": ")[2]: ln for ln in r.stderr.splitlines() if ln.count(": ") >= 3}
     assert "CFF hinter" in lines["C059-Roman.otf"] and "autohinter" not in lines["C059-Roman.otf"]
     assert "no bytecode, left to the autohinter" in lines["Plain.ttf"]
+
+
+# ── options ttfautohint rejects are refused before any step runs ──
+@needs_ttfautohint
+@pytest.mark.parametrize("args, said", [
+    (["--hint-limit", "30"], "hinting limit"),
+    (["--hint-xheight", "3"], "x height increase limit"),
+    (["--hint-min", "1"], "at least 2"),
+    (["--hint-max", "4"], "min 8 > max 4"),
+    (["--hint-xsnap", "3-4"], "-X"),
+    (["--hint-xsnap", "12,10"], "-X"),
+])
+@pytest.mark.parametrize("command", ["run", "configure"])
+def test_bad_hint_options_stop_before_anything_is_written(tmp_path, command, args, said):
+    font = build_ttf(tmp_path / "Text.ttf", "oOHx")
+    out = tmp_path / "out"
+    where = ["-o", str(out)] if command == "run" else ["--save-to", str(out)]
+    r = run(command, "--hint", "balanced", "--trak", "strip", *args, "--no-ask", "--no-config",
+            *where, str(font))
+    assert r.returncode != 0 and said in r.stderr, r.stderr
+    assert "Traceback" not in r.stderr and "step failed" not in r.stderr
+    assert not out.exists()
+
+
+@needs_ttfautohint
+@pytest.mark.parametrize("args", [
+    ["--hint-limit", "0"], ["--hint-xheight", "0"], ["--hint-limit", "30", "--hint-max", "30"],
+    ["--hint-xsnap=-9,13-17"], ["--hint-xsnap=-9, 13"], ["--hint-xsnap", "none"],
+    ["--hint-xsnap=-"],
+])
+def test_good_hint_options_run(tmp_path, args):
+    font = build_ttf(tmp_path / "Text.ttf", "oOHx")
+    r = run("run", "--hint", "balanced", *args, "--no-ask", "--no-config", "-o", str(tmp_path / "out"),
+            str(font))
+    assert r.returncode == 0, r.stderr
+    assert "fpgm" in TTFont(tmp_path / "out" / "Text.ttf")
+
+
+def test_hint_values_do_not_matter_without_the_hint_step(tmp_path):
+    font = build_ttf(tmp_path / "Text.ttf", "oOHx")
+    for extra in ([], ["--hint", "balanced", "--only", "weights"]):
+        r = run("run", "--hint-limit", "30", *extra, "--no-ask", "--no-config", "--dry-run",
+                "-o", str(tmp_path / "out"), str(font))
+        assert r.returncode == 0, r.stderr

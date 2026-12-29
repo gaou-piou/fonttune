@@ -37,7 +37,7 @@ NO_STANDARD_CHAR = "No glyph for a standard character"
 XSNAP_DEFAULT = "10, 12"
 
 
-def main():
+def parser():
     ap = argparse.ArgumentParser()
     ap.add_argument("preset", choices=sorted(PRESETS))
     ap.add_argument("font")
@@ -47,11 +47,12 @@ def main():
     ap.add_argument("--limit", type=int, help="default: same as --max")
     ap.add_argument("--xheight", type=int)
     ap.add_argument("--xsnap", help="x-height snapping exceptions, '' for none")
-    a = ap.parse_args()
+    return ap
 
-    exe = shutil.which("ttfautohint")
-    if not exe:
-        sys.exit("hint: ttfautohint not found (pacman -S ttfautohint)")
+
+def command(a, exe):
+    """The ttfautohint command (without the files) for parsed arguments; ValueError if the
+    preset and the overrides do not go together."""
     mode, lo, hi, xh = PRESETS[a.preset]
     mode = a.mode or mode
     lo = lo if a.min is None else a.min
@@ -60,16 +61,46 @@ def main():
     lim = hi if a.limit is None else a.limit
     xsnap = XSNAP_DEFAULT if a.xsnap is None else a.xsnap
     if not re.fullmatch(r"[nqs]{3}", mode):
-        sys.exit(f"hint: mode {mode!r} must be 3 letters from n q s")
+        raise ValueError(f"mode {mode!r} must be 3 letters from n q s")
     if lo > hi:
-        sys.exit(f"hint: range min {lo} > max {hi}")
-
+        raise ValueError(f"range min {lo} > max {hi}")
     # PUA glyphs (SF Symbols / Nerd icons): scale them, do not hint as Latin.
-    cmd = [exe, f"--hinting-range-min={lo}", f"--hinting-range-max={hi}",
-           f"--hinting-limit={lim}", f"--increase-x-height={xh}",
-           f"--x-height-snapping-exceptions={xsnap}", f"--stem-width-mode={mode}",
-           "--fallback-script=none", "--fallback-scaling", "--ignore-restrictions",
-           "--no-info"]
+    return [exe, f"--hinting-range-min={lo}", f"--hinting-range-max={hi}",
+            f"--hinting-limit={lim}", f"--increase-x-height={xh}",
+            f"--x-height-snapping-exceptions={xsnap}", f"--stem-width-mode={mode}",
+            "--fallback-script=none", "--fallback-scaling", "--ignore-restrictions",
+            "--no-info"]
+
+
+def problem(argv):
+    """Why ttfautohint would refuse these arguments of this script, or None. It checks its
+    options before it reads a font, so it is asked with an empty input."""
+    a = parser().parse_args(argv)
+    exe = shutil.which("ttfautohint")
+    try:
+        cmd = command(a, exe or "ttfautohint")
+    except ValueError as e:
+        return str(e)
+    if not exe:
+        return None                         # the step itself says it is missing
+
+    def said(c):
+        return subprocess.run(c, input=b"", capture_output=True).stderr.decode(errors="replace")
+    answer = said(cmd)
+    # accepted options: the same complaint about the empty font as without any
+    return None if answer == said([exe]) else " ".join(answer.split())
+
+
+def main():
+    a = parser().parse_args()
+
+    exe = shutil.which("ttfautohint")
+    if not exe:
+        sys.exit("hint: ttfautohint not found (pacman -S ttfautohint)")
+    try:
+        cmd = command(a, exe)
+    except ValueError as e:
+        sys.exit(f"hint: {e}")
     # cvar deltas point into the cvt that ttfautohint rewrites: drop them
     from fontTools.ttLib import TTFont
     f = TTFont(a.font)

@@ -249,6 +249,24 @@ def validate(cfg):
             die(f"darken is the ink gain in percent, above 0 and at most 20, not {d!r}")
 
 
+def hint_args(cfg):
+    """The hint step's arguments for the settings that are not auto."""
+    args = []
+    for k in ("mode", "min", "max", "limit", "xheight", "xsnap"):
+        v = str(cfg[f"hint_{k}"])
+        if v != "auto":
+            # =: a snapping list may begin with '-'
+            args.append(f"--{k}={'' if k == 'xsnap' and v == 'none' else v}")
+    return args
+
+
+def check_hint(cfg):
+    """Refuse hint settings ttfautohint would reject, before any step has changed a font."""
+    from .steps.hint import problem
+    if why := problem([cfg["hint"], "FONT", *hint_args(cfg)]):
+        die(f"hint: {why}")
+
+
 def py(step, *args):
     cmd = [sys.executable, "-I", str(STEPS_DIR / f"{step}.py"), *map(str, args)]
     subprocess.run(cmd, check=True)
@@ -356,6 +374,8 @@ def run(cfg, ns, fonts, out, dry):
     if "pixel_grid" in plan and not truetype:
         plan.remove("pixel_grid")
         note("pixel_grid needs TrueType fonts (enable otf2ttf); skipped")
+    if "hint" in plan:
+        check_hint(cfg)
     targets = output_paths(fonts, kinds, None if ns.in_place else out, "otf2ttf" in plan)
     print("fonttune", __version__, "plan:", ", ".join(plan) or "(copy only)")
     from . import report
@@ -487,14 +507,7 @@ def run(cfg, ns, fonts, out, dry):
                 note(f"hint: {len(vf)} variable font(s) left unhinted: ttfautohint hints only "
                      "the default instance and distorts the others (cut statics to hint)")
                 hinted = [w for w in hinted if w not in vf]
-            args = []
-            for k, flag in (("mode", "--mode"), ("min", "--min"), ("max", "--max"),
-                            ("limit", "--limit"), ("xheight", "--xheight")):
-                if str(cfg[f"hint_{k}"]) != "auto":
-                    args += [flag, cfg[f"hint_{k}"]]
-            if str(cfg["hint_xsnap"]) != "auto":
-                args += ["--xsnap", "" if cfg["hint_xsnap"] == "none" else cfg["hint_xsnap"]]
-            pmap("hint", jobs, [[cfg["hint"], w, *args] for w in hinted])
+            pmap("hint", jobs, [[cfg["hint"], w, *hint_args(cfg)] for w in hinted])
         elif step == "alts":
             py("expose_alts", *ttfs)
         elif step == "features":
@@ -765,6 +778,8 @@ def main(argv=None):
         if not confirm(advice.render(cfg, has_trak=fx["trak"])):
             die("aborted")
     if a.cmd == "configure":
+        if cfg["hint"]:
+            check_hint(cfg)
         save_config(cfg, a.save_to)
         print(f"fonttune: settings written to {a.save_to}")
         return 0
