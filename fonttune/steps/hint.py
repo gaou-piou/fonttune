@@ -24,6 +24,7 @@ PRESETS = {
     "natural":  ("nnn", 8, 50, 0),    # least distortion
     "light":    ("nnn", 12, 50, 0),   # HiDPI: < 12 px left alone
 }
+NO_STANDARD_CHAR = "No glyph for a standard character"
 # i/j dots and diaereses touch the letter at Bold/Heavy 10-13 px otherwise
 XSNAP_DEFAULT = "10-13"
 
@@ -71,7 +72,18 @@ def main():
     fd, tmp = tempfile.mkstemp(suffix=".ttf", dir=os.path.dirname(os.path.abspath(a.font)))
     os.close(fd)
     try:
-        subprocess.run([*cmd, a.font, tmp], check=True)
+        r = subprocess.run([*cmd, a.font, tmp], stderr=subprocess.PIPE, text=True, errors="replace")
+        if r.returncode and NO_STANDARD_CHAR in r.stderr:
+            # symbol and icon fonts, scripts ttfautohint does not know: nothing to read the
+            # stem widths from. --symbol takes default widths instead.
+            print(f"hint: {os.path.basename(a.font)}: no standard character for ttfautohint (symbols, "
+                  "or a script it does not cover): hinted with --symbol (default stem widths)",
+                  file=sys.stderr)
+            r = subprocess.run([*cmd, "--symbol", a.font, tmp], stderr=subprocess.PIPE, text=True,
+                               errors="replace")
+        if r.returncode:
+            sys.exit(f"hint: {os.path.basename(a.font)}: ttfautohint failed: {r.stderr.strip()}")
+        sys.stderr.write(r.stderr)
         os.replace(tmp, a.font)
     finally:
         if os.path.exists(tmp):

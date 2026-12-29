@@ -125,7 +125,7 @@ elements, Arabic, Syriac, N'Ko and other cursive scripts, Devanagari, Bengali, G
 relatives, with their GSUB forms) are only rounded down, by less than a pixel, so joins never open.
 It and a baked `trak` drop `hdmx` and `LTSH`, which would still give the old widths.
 
-`hint` runs ttfautohint (presets balanced, sharp, natural, light; `--hint-mode/-min/-max/-limit/-xheight/-xsnap` override) and adds otf2ttf, at its place in the order, when it gets CFF fonts. FreeType runs the bytecode only at hintmedium/hintfull, so under hintslight it changes nothing; `configure` reads the desktop hint style and preselects `no` there. `fonttune hintconf -o 80-x.conf FONT...` writes the fontconfig snippet that enables bytecode hinting for those families (Chromium/Electron excluded); `--style none` writes the `nohint` one instead.
+`hint` runs ttfautohint (presets balanced, sharp, natural, light; `--hint-mode/-min/-max/-limit/-xheight/-xsnap` override) and adds otf2ttf, at its place in the order, when it gets CFF fonts. A font with no glyph ttfautohint can read stem widths from (symbol and icon fonts, scripts it does not know) is hinted with `--symbol`, with a line saying so: its symbols keep their drawn shape. FreeType runs the bytecode only at hintmedium/hintfull, so under hintslight it changes nothing; `configure` reads the desktop hint style and preselects `no` there. `fonttune hintconf -o 80-x.conf FONT...` writes the fontconfig snippet that enables bytecode hinting for those families (Chromium/Electron excluded); `--style none` writes the `nohint` one instead.
 
 `nohint` (`--nohint`, `FONTTUNE_NOHINT=true`) leaves the fonts alone and has the package
 ship `conf.avail/81-<package>-nohint.conf`, written by `fonttune hintconf --style none
