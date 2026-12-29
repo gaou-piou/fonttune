@@ -131,8 +131,7 @@ def make_static(path, outdir, family, suffix, weight, cut, pins):
     font = instantiateVariableFont(font, limits, updateFontNames=False,
                                    overlap=OverlapMode.REMOVE)
     if "STAT" in font:
-        # its axis values point at name IDs >= 256, deleted below (OTS then rejects
-        # the table); a static font does not need STAT, and `trak = "stat"` adds one
+        # a static font does not need STAT (and `trak = "stat"` adds one)
         del font["STAT"]
 
     fam = family + (" " + suffix if suffix else "")
@@ -146,8 +145,11 @@ def make_static(path, outdir, family, suffix, weight, cut, pins):
     ver = (font["name"].getDebugName(5) or "Version 1.0").replace("Version ", "").split(";")[0]
 
     name = font["name"]
-    # IDs >= 256 and 25 describe axes this font no longer has
-    name.names = [n for n in name.names if n.nameID < 256 and n.nameID != 25]
+    # IDs >= 256 that nothing references any more (axis, instance and STAT names) and
+    # 25 describe axes this font no longer has; the labels of stylistic sets, character
+    # variants, `size` and CPAL entries stay, or a later step would reuse their IDs
+    name.removeUnusedNames(font)
+    name.removeNames(nameID=25)
     for nid, val in ((1, fam1), (2, sub2), (3, f"{ver};{vendor};{ps}"),
                      (4, f"{fam} {sub}"), (6, ps), (16, fam), (17, sub)):
         name.removeNames(nameID=nid)

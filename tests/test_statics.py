@@ -131,3 +131,73 @@ def test_statics_slnt_pin_that_clamps_to_upright(tmp_path):
             assert t["post"].italicAngle == -10 and t["OS/2"].fsSelection & 1
         else:
             assert not out.exists()
+
+
+STEP = BIN.parent.parent / "fonttune" / "steps" / "statics.py"
+
+
+def variable(path, wght=(100, 400, 900), extra=(), feature_names=False, width=600):
+    """A one-glyph-box variable font: '=' is a bar, 'l' a stem; the bar thickens with
+    wght and, when an opsz axis is given in extra, with opsz."""
+    from fontTools.fontBuilder import FontBuilder
+    from fontTools.feaLib.builder import addOpenTypeFeaturesFromString
+    from fontTools.pens.ttGlyphPen import TTGlyphPen
+    from fontTools.ttLib.tables.TupleVariation import TupleVariation
+
+    def box(w, h):
+        pen = TTGlyphPen(None)
+        pen.moveTo((0, 0)), pen.lineTo((0, h)), pen.lineTo((w, h)), pen.lineTo((w, 0))
+        pen.closePath()
+        return pen.glyph()
+
+    order = [".notdef", "equal", "l"]
+    fb = FontBuilder(1000, isTTF=True)
+    fb.setupGlyphOrder(order)
+    fb.setupCharacterMap({0x3D: "equal", 0x6C: "l"})
+    fb.setupGlyf({".notdef": box(100, 100), "equal": box(500, 62), "l": box(80, 700)})
+    fb.setupHorizontalMetrics({n: (width, 0) for n in order})
+    fb.setupHorizontalHeader()
+    fb.setupNameTable({"familyName": "Var", "styleName": "Regular"})
+    axes = [("wght", *wght, "Weight"), *extra]
+    fb.setupFvar(axes, [])
+    deltas = {}
+    for tag, lo, default, hi, _ in axes:
+        for end, peak in ((lo, -1.0), (hi, 1.0)):
+            if end == default:
+                continue
+            # bar units per wght step: 0.1; opsz (and any other axis) doubles it at the top
+            d = round((end - default) * 0.1) if tag == "wght" else (60 if peak > 0 else 0)
+            deltas.setdefault("equal", []).append(TupleVariation(
+                {tag: (min(peak, 0), peak, max(peak, 0))},
+                [(0, 0), (0, d), (0, d), (0, 0), None, None, None, None]))
+    fb.setupGvar(deltas)
+    fb.setupOS2()
+    fb.setupPost()
+    if feature_names:
+        addOpenTypeFeaturesFromString(fb.font, """
+            feature ss01 { featureNames { name "Ampersand"; }; sub l by equal; } ss01;
+            feature cv01 { cvParameters { FeatUILabelNameID { name "Ell"; }; };
+                           sub l by equal; } cv01;""")
+    fb.save(str(path))
+    return path
+
+
+def cut(tmp_path, vf, *args, out="out"):
+    r = subprocess.run([sys.executable, "-I", str(STEP), "-o", str(tmp_path / out),
+                        "--family", "T", *args, str(vf)], capture_output=True, text=True)
+    assert r.returncode == 0, r.stdout + r.stderr
+    return r, sorted((tmp_path / out).glob("*.ttf"))
+
+
+def test_statics_keep_the_names_features_point_at(tmp_path):
+    from fontTools.ttLib import TTFont
+    vf = variable(tmp_path / "v.ttf", feature_names=True)
+    _, [static] = cut(tmp_path, vf, "--weights", "400")
+    font = TTFont(static)
+    params = {fr.FeatureTag: fr.Feature.FeatureParams
+              for fr in font["GSUB"].table.FeatureList.FeatureRecord}
+    assert font["name"].getDebugName(params["ss01"].UINameID) == "Ampersand"
+    assert font["name"].getDebugName(params["cv01"].FeatUILabelNameID) == "Ell"
+    # the axis names, which nothing references any more, are gone
+    assert "Weight" not in [n.toUnicode() for n in font["name"].names if n.nameID >= 256]
+    assert not font["name"].getDebugName(25)
