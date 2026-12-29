@@ -154,13 +154,13 @@ def test_a_crossbar_above_the_zone_is_not_pushed_into_its_neighbour(tmp_path):
 
 
 def test_an_accented_member_is_limited_by_its_own_outline(tmp_path):
-    glyphs = dict(LOWER)
-    glyphs["aacute"] = LOWER["a"] + [rect(-5, 560, 605, 640)]
-    glyphs["ebreve"] = LOWER["e"] + [rect(-5, 560, 605, 640)]
-    cmap = {**{ord(c): c for c in "abcde"}, 0xE1: "aacute", 0x115: "ebreve"}
+    # d is a loose letter, so the pair dd is tightened by far more than the wide
+    # bar of its accented member has room for
+    glyphs = {**LOWER, "dcaron": LOWER["d"] + [rect(10, 560, 580, 640)]}
+    cmap = {**{ord(c): c for c in "abcde"}, 0x10F: "dcaron"}
     _, src, out = run(tmp_path, make(glyphs, cmap))
-    assert distance(out, "áĕ") >= min(distance(src, "áĕ"), 10)
-    assert kern_of(out, "bd") < 0                 # tightening still happens
+    assert distance(out, "ďď") >= min(distance(src, "ďď"), 10)
+    assert kern_of(out, "dd") < -20               # tightening still happens
 
 
 # --- the designer's kerning of accented letters ------------------------------
@@ -168,10 +168,10 @@ def test_an_accented_member_is_limited_by_its_own_outline(tmp_path):
 def test_kerning_of_an_accented_member_is_left_alone(tmp_path):
     glyphs = {**LOWER, "aacute": LOWER["a"] + [rect(200, 560, 400, 640)]}
     cmap = {**{ord(c): c for c in "abcde"}, 0xE1: "aacute"}
-    fb = make(glyphs, cmap, fea="feature kern { pos d aacute 30; } kern;")
+    fb = make(glyphs, cmap, fea="feature kern { pos b aacute 30; } kern;")
     _, _, out = run(tmp_path, fb)
-    assert kern_of(out, "dá") == 30
-    assert kern_of(out, "db") != 0
+    assert kern_of(out, "bá") == 30
+    assert kern_of(out, "ba") != 0
 
 
 def test_existing_kerning_is_read_first_match_within_a_lookup():
@@ -193,12 +193,17 @@ def greek_latin():
     return glyphs, cmap
 
 
+OWN_GREEK = "feature cpsp { script grek; pos alpha <0 0 0 0>; } cpsp;"
+
+
 @pytest.mark.parametrize("fea", [
     "languagesystem DFLT dflt; languagesystem latn dflt; languagesystem grek dflt;\n"
-    "feature kern { script latn; pos a b -10; } kern;",
+    "feature kern { script latn; pos a b -10; } kern;\n" + OWN_GREEK,
     "languagesystem latn dflt; languagesystem grek dflt;\n"
-    "feature kern { script latn; pos a b -10; } kern;",
-    "languagesystem latn dflt;\nfeature kern { pos a b -10; } kern;",
+    "feature kern { script latn; pos a b -10; } kern;\n" + OWN_GREEK,
+    "languagesystem latn dflt; languagesystem grek dflt;\n"
+    "feature kern { script latn; pos a b -10; } kern;\n"
+    "feature cpsp { script grek; language ELL; pos alpha <0 0 0 0>; } cpsp;\n" + OWN_GREEK,
 ])
 def test_corrections_reach_every_script(tmp_path, fea):
     glyphs, cmap = greek_latin()
@@ -265,3 +270,4 @@ def test_a_script_without_a_default_language_system_keeps_the_legacy_kern(tmp_pa
     scripts["latn"].DefaultLangSys = None          # latn text outside TRK reads 'kern'
     r, src, out = run(tmp_path, fb)
     assert shaped(out, "ab") == shaped(src, "ab") == 1120
+
