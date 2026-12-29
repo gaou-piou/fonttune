@@ -155,15 +155,48 @@ def drop_duplicate_mac_records(name):
 PS_IDS = (3, 6, 25)  # unique ID, PostScript name, variations PostScript prefix: no spaces
 
 
-def replace_family(rec, spaced, nospace):
-    """Replace the family in one name record in a single pass, so a replacement is
+def replace_family(text, spaced, nospace, postscript):
+    """Replace the family in one string in a single pass, so a replacement is
     never matched again (base 'Inter' -> 'Inter Alt' must not become 'InterAlt Alt').
-    When both spellings are the same string, PostScript-like IDs get the one
+    When both spellings are the same string, PostScript-like names get the one
     without spaces and the others the spaced one."""
-    pairs = [spaced, nospace] if rec.nameID in PS_IDS else [nospace, spaced]
+    pairs = [spaced, nospace] if postscript else [nospace, spaced]
     table = dict(pairs)
     pat = re.compile("|".join(re.escape(k) for k in sorted(table, key=len, reverse=True)))
-    return pat.sub(lambda m: table[m.group()], rec.toUnicode())
+    return pat.sub(lambda m: table[m.group()], text)
+
+
+def rename_family(font, base, new):
+    """Rename the family base to new everywhere it stands for the family: the name
+    table (with the PostScript names of a variable font's instances) and the CFF
+    table, which has its own copy."""
+    spaced = (base, new)
+    nospace = (base.replace(" ", ""), new.replace(" ", ""))
+    instances = {i.postscriptNameID for i in font["fvar"].instances} - {0xFFFF} \
+        if "fvar" in font else set()
+    for rec in font["name"].names:
+        if rec.nameID not in FAMILY_IDS and rec.nameID not in instances:
+            continue
+        old = rec.toUnicode()
+        text = replace_family(old, spaced, nospace, rec.nameID in PS_IDS or rec.nameID in instances)
+        if text != old:
+            rec.string = text.encode(rec.getEncoding(), errors="replace")
+
+    if "CFF " not in font:          # CFF2 carries no names
+        return
+    cff = font["CFF "].cff
+
+    def renamed(text, postscript):
+        out = replace_family(text, spaced, nospace, postscript)
+        return out.encode("latin-1", errors="replace").decode("latin-1")    # all CFF can hold
+    cff.fontNames = [renamed(n, True) for n in cff.fontNames]
+    for top in cff.topDictIndex:
+        for key, postscript in (("FamilyName", False), ("FullName", False)):
+            if key in top.rawDict or key in vars(top):
+                setattr(top, key, renamed(getattr(top, key), postscript))
+        for sub in getattr(top, "FDArray", []):     # CID-keyed: each FontDict is named too
+            if "FontName" in sub.rawDict or "FontName" in vars(sub):
+                sub.FontName = renamed(sub.FontName, True)
 
 
 def suffix_family(font, suffix):
@@ -175,15 +208,7 @@ def suffix_family(font, suffix):
     base = name.getDebugName(16) or name.getDebugName(1)
     if not base:
         sys.exit("fix_names.py: no family name in the font")
-    spaced = (base, base + suffix)
-    nospace = (base.replace(" ", ""), base.replace(" ", "") + suffix.replace(" ", ""))
-    for rec in name.names:
-        if rec.nameID not in FAMILY_IDS:
-            continue
-        old = rec.toUnicode()
-        new = replace_family(rec, spaced, nospace)
-        if new != old:
-            rec.string = new.encode(rec.getEncoding(), errors="replace")
+    rename_family(font, base, base + suffix)
     return base
 
 

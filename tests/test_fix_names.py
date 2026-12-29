@@ -3,6 +3,9 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+from fontTools.feaLib.builder import addOpenTypeFeaturesFromString
+
 from fontTools.ttLib import TTFont
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -138,3 +141,58 @@ def test_family_root_is_compared_ignoring_case(tmp_path):
     font({1: "Foo Medium", 2: "Regular", 16: "FOO", 17: "Medium"}).save(f)
     before = f.read_bytes()
     assert "nothing to do" in run(f).stdout and f.read_bytes() == before
+
+
+def cff_and_instances(path, cff):
+    """'Old Serif' as a CFF font, or as a variable font with a named instance."""
+    from fontTools.fontBuilder import FontBuilder
+    from fontTools.pens.t2CharStringPen import T2CharStringPen
+    from fontTools.pens.ttGlyphPen import TTGlyphPen
+
+    fb = FontBuilder(1000, isTTF=not cff)
+    fb.setupGlyphOrder([".notdef", "a"])
+    fb.setupCharacterMap({0x61: "a"})
+    if cff:
+        fb.setupCFF("OldSerif-Bold", {"FamilyName": "Old Serif", "FullName": "Old Serif Bold"},
+                    {n: T2CharStringPen(500, None).getCharString() for n in (".notdef", "a")}, {})
+    else:
+        fb.setupGlyf({n: TTGlyphPen(None).glyph() for n in (".notdef", "a")})
+    fb.setupHorizontalMetrics({n: (500, 0) for n in (".notdef", "a")})
+    fb.setupHorizontalHeader()
+    fb.setupNameTable({"familyName": "Old Serif", "styleName": "Bold",
+                       "psName": "OldSerif-Bold"})
+    if not cff:
+        fb.setupFvar([("wght", 100, 400, 900, "Weight")],
+                     [{"location": {"wght": 700}, "stylename": "Bold",
+                       "postscriptfontname": "OldSerif-BoldInstance"}])
+        fb.setupGvar({})
+    fb.setupOS2()
+    fb.setupPost()
+    addOpenTypeFeaturesFromString(fb.font, "feature ss01 { sub a by a; } ss01;")
+    fb.save(str(path))
+    return path
+
+
+STEPS = Path(__file__).resolve().parent.parent / "fonttune" / "steps"
+
+
+@pytest.mark.parametrize("step, args", [
+    ("make_features", ["--features", "ss01", "--family", "Old Serif Alt"]),
+    ("fix_names", ["--suffix", " Alt"]),
+])
+@pytest.mark.parametrize("cff", [True, False], ids=["cff", "variable"])
+def test_a_rename_reaches_the_cff_table_and_instance_names(tmp_path, step, args, cff):
+    path = cff_and_instances(tmp_path / ("t.otf" if cff else "t.ttf"), cff)
+    r = subprocess.run([sys.executable, "-I", str(STEPS / f"{step}.py"), *args, str(path)],
+                       capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    font = TTFont(path)
+    assert font["name"].getDebugName(6) == "OldSerifAlt-Bold"
+    if cff:
+        table = font["CFF "].cff
+        assert list(table.fontNames) == ["OldSerifAlt-Bold"]
+        assert table[0].FamilyName == "Old Serif Alt"
+        assert table[0].FullName == "Old Serif Alt Bold"
+    else:
+        instance = font["fvar"].instances[0]
+        assert font["name"].getDebugName(instance.postscriptNameID) == "OldSerifAlt-BoldInstance"
