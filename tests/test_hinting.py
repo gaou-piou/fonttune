@@ -260,3 +260,27 @@ def test_default_snapping_exceptions_keep_more_dots_apart(tmp_path):
     assert len(merged_dots(default, 11)) < len(merged_dots(old, 11))
     for ppem, same_as in ((10, old), (11, none), (12, old), (13, none)):
         assert merged_dots(default, ppem) == merged_dots(same_as, ppem), ppem
+
+
+# ── CFF fonts: FreeType's own CFF hinter, at full too ──
+def test_xheight_measures_cff_fonts_at_full(darken_fonts):
+    _, cff = darken_fonts
+    r = run("xheight", "--mode", "full", "--pt", "11,12", cff)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "no bytecode" not in r.stdout and "clean sizes" in r.stdout
+
+
+def test_xheight_skips_truetype_without_bytecode_at_full(tmp_path):
+    pytest.importorskip("freetype")
+    font = build_ttf(tmp_path / "Plain.ttf", "oOHx")
+    r = run("xheight", "--mode", "full", "--pt", "11", str(font))
+    assert r.returncode == 1 and "no bytecode" in r.stdout
+
+
+def test_hintconf_does_not_call_cff_fonts_autohinted(darken_fonts, tmp_path):
+    _, cff = darken_fonts
+    r = run("hintconf", cff, str(build_ttf(tmp_path / "Plain.ttf", "oOHx")))
+    assert r.returncode == 0, r.stderr
+    lines = {ln.split(": ")[2]: ln for ln in r.stderr.splitlines() if ln.count(": ") >= 3}
+    assert "CFF hinter" in lines["C059-Roman.otf"] and "autohinter" not in lines["C059-Roman.otf"]
+    assert "no bytecode, left to the autohinter" in lines["Plain.ttf"]

@@ -36,9 +36,12 @@ def families(fonts, style="medium"):
         for label, n in faces(p):
             t = TTFont(p, lazy=True, fontNumber=n)
             if style == "medium" and ("fvar" in t or "fpgm" not in t or "prep" not in t):
-                print(f"fonttune: hintconf: {label}: "
-                      f"{'variable font' if 'fvar' in t else 'no bytecode'}, left to the autohinter",
-                      file=sys.stderr)
+                what = "variable font" if "fvar" in t else "no bytecode"
+                if "CFF " in t or "CFF2" in t:
+                    why = "CFF outlines, which FreeType's CFF hinter draws: no rule needed"
+                else:
+                    why = f"{what}, left to the autohinter"
+                print(f"fonttune: hintconf: {label}: {why}", file=sys.stderr)
                 continue
             fam = family(t)
             if fam:

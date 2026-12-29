@@ -5,13 +5,15 @@ autofitter rounds the x-height to whole pixels (up from .375, aflatin.c),
 rescales the vertical axis to match, then snaps the other heights (capitals,
 ascenders) on their own. The lowercase grows or shrinks by a different amount
 at every size (Adwaita Sans: +7.7% at 17 px, -3.9% at 13.33 px) and against
-the capitals too. Sizes where both stay within --tolerance are listed as clean.
+the capitals too. CFF fonts are hinted by FreeType's CFF hinter instead (their
+own blue zones), under every hint style. Sizes where both stay within --tolerance are listed as clean.
 
 The x-height is read from the top of 'x', the cap height from 'H', on the
 system FreeType (outline only: no rasterisation, no anti-aliasing guesswork).
 A variable font with an opsz axis is measured at opsz = the size in points,
-which is what Pango (1.56.2 and later) uses. --mode full measures the font's
-own bytecode (hintmedium/hintfull); a font without one is autohinted there too.
+which is what Pango (1.56.2 and later) uses. --mode full measures what
+hintmedium/hintfull run: the bytecode of a TrueType font (one without it is
+autohinted there too, and is skipped), the CFF hinter for CFF.
 """
 import argparse
 import math
@@ -31,9 +33,11 @@ def has_opsz(font):
         return "fvar" in t and any(a.axisTag == "opsz" for a in t["fvar"].axes)
 
 
-def has_bytecode(font):
+def autohinted_at_full(font):
+    """A TrueType font without bytecode: hintmedium/full is the autofitter again. CFF outlines
+    have FreeType's CFF hinter under every hint style, so they are measured."""
     with TTFont(font, lazy=True, fontNumber=0) as t:   # face 0, like FreeType
-        return "fpgm" in t or "prep" in t
+        return "glyf" in t and not ("fpgm" in t or "prep" in t)
 
 
 def table(font, sizes, mode="slight", r=None, scale=1.0):
@@ -117,7 +121,7 @@ def main(argv=None):
                 used, where = usage_pt(family(t), usage)
             now = round(used * 96 / 72, 4)
             print(f"  used at {used / scale:g} pt = {now:g} ppem: {where}")
-            if a.mode == "full" and not has_bytecode(f):
+            if a.mode == "full" and autohinted_at_full(f):
                 print("  no bytecode (fpgm/prep): FreeType autohints it under full too\n")
                 continue
             try:
@@ -144,7 +148,8 @@ def main(argv=None):
             print()
     print("change: hinted against exact x-height; x/H: lowercase against capitals (n/a: no 'H'). "
           + ("Only text hinted this way is affected (GTK4 automatic = hintslight)."
-             if a.mode == "slight" else "Only text drawn with hintmedium/hintfull runs the bytecode."))
+             if a.mode == "slight" else "Only text drawn with hintmedium/hintfull runs the bytecode (CFF fonts are hinted "
+             "by the CFF hinter under every hint style)."))
     return 0 if measured else 1
 
 
