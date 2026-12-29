@@ -685,3 +685,55 @@ def test_lookup_two_shapers_order_differently_keeps_the_character(tmp_path):
     assert cmap_of(b)[0x31] == "one", r.stdout
     assert "1 not re-encoded: ccmp" in r.stdout
     assert same_text(a, b, "a1\u0628") == []
+
+
+# Marks: a lookup can skip every mark outside a mark filtering set (or attachment class).
+# The alternate of a mark has to be in the same ones, or the lookup no longer sees it.
+MARK_NAMES = ["a", "i", "dotless", "dot", "dot.ss", "below"]
+MARK_CMAP = {0x61: "a", 0x69: "i", 0x307: "dot", 0x323: "below"}
+
+
+def mark_font(path, flag, attach=None):
+    """ccmp drops the dot of i under a mark above, ignoring other marks (the dot below)."""
+    f = make(path, fea=f"""
+        languagesystem DFLT dflt;
+        @ABOVE = [dot];
+        markClass [dot] <anchor 0 0> @UNUSED;
+        lookup DOTLESS {{ sub i by dotless; }} DOTLESS;
+        feature ccmp {{ lookupflag {flag} @ABOVE; sub i' lookup DOTLESS @ABOVE; }} ccmp;
+        feature ss01 {{ sub dot by dot.ss; }} ss01;
+        table GDEF {{ GlyphClassDef [a i dotless], , [dot dot.ss below], ; }} GDEF;
+    """, names=MARK_NAMES, cmap=MARK_CMAP)
+    if attach:
+        font = TTFont(f)
+        gdef = font["GDEF"].table
+        gdef.MarkAttachClassDef = otTables.MarkAttachClassDef()
+        gdef.MarkAttachClassDef.classDefs = dict(attach)
+        font.save(f)
+    return f
+
+
+@pytest.mark.parametrize("flag, attach", [
+    ("UseMarkFilteringSet", None),
+    ("MarkAttachmentType", None),
+], ids=["filtering-set", "attachment-class"])
+def test_a_reencoded_mark_stays_in_its_mark_classes(tmp_path, flag, attach):
+    a, b = mark_font(tmp_path / "a.ttf", flag), mark_font(tmp_path / "b.ttf", flag)
+    for f in (a, b):
+        subprocess.run([sys.executable, "-I", str(MAKE), "--features", "ss01", f], check=True,
+                       capture_output=True)
+    r = run("--features", "ss01", b)
+    assert cmap_of(b)[0x307] == "dot.ss", r.stdout + r.stderr
+    assert same_text(a, b, "ai\u0307\u0323", 4) == []
+
+
+def test_a_mark_whose_alternate_is_of_another_attachment_class_stays(tmp_path):
+    f = mark_font(tmp_path / "t.ttf", "MarkAttachmentType")
+    font = TTFont(f)
+    font["GDEF"].table.MarkAttachClassDef.classDefs["dot.ss"] = 7
+    font.save(f)
+    before = TTFont(f)["GSUB"].compile(TTFont(f))
+    r = run("--features", "ss01", f)
+    assert cmap_of(f)[0x307] == "dot", r.stdout
+    assert "not re-encoded: GDEF (mark attachment class)" in r.stdout
+    assert TTFont(f)["GSUB"].compile(TTFont(f)) == before

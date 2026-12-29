@@ -148,6 +148,32 @@ def unicode_maps(font):
     return [t for t in font["cmap"].tables if t.isUnicode() and t.format != 14]
 
 
+def mark_classes(font):
+    """-> keep(old, new): put the mark new in the mark filtering sets and the
+    attachment class of old, so that lookups which skip other marks still see it.
+    Raises Refused, changing nothing, when new is of another attachment class."""
+    gdef = font["GDEF"].table if "GDEF" in font else None
+    sets = getattr(gdef, "MarkGlyphSetsDef", None)
+    attach = getattr(gdef, "MarkAttachClassDef", None)
+    classes = attach.classDefs if attach else {}
+    by_class = any(lookup.LookupFlag & 0xFF00 for tag in ("GSUB", "GPOS")
+                   if tag in font and font[tag].table.LookupList
+                   for lookup in font[tag].table.LookupList.Lookup)
+    order = font.getReverseGlyphMap()
+
+    def check(old, new):
+        if by_class and classes.get(new, 0) not in (0, classes.get(old, 0)):
+            raise Refused("GDEF (mark attachment class)")
+
+    def keep(old, new):
+        if classes.get(old):
+            classes[new] = classes[old]
+        for coverage in sets.Coverage if sets else []:
+            if old in coverage.glyphs and new not in coverage.glyphs:
+                coverage.glyphs = sorted([*coverage.glyphs, new], key=order.__getitem__)
+    return check, keep
+
+
 def plan(font, tags):
     """-> (swap {glyph: glyph}, skipped {glyph: why}, complex [lookup index]).
     Teaches the lookups that read a swapped glyph about its alternate, in font."""
@@ -228,6 +254,7 @@ def plan(font, tags):
     encoded = {g for c, g in font.getBestCmap().items() if not private_use(c)}
     coded = set(font.getBestCmap().values())
     swap, skipped = {}, {}
+    check_marks, keep_marks = mark_classes(font)
     for g in sorted(encoded):
         cur = baked(g, start, end)
         if cur == g or cur in encoded:
@@ -236,6 +263,7 @@ def plan(font, tags):
         try:
             if (g in marks) != (cur in marks):
                 raise Refused("GDEF (one of the two is a mark)")
+            check_marks(g, cur)
             chars = [chr(c) for c, n in font.getBestCmap().items() if n == g and not private_use(c)]
             shaping = models(chars, have, arabic)
             for model in shaping:
@@ -250,6 +278,7 @@ def plan(font, tags):
             continue
         for edit in todo:
             edit()
+        keep_marks(g, cur)
         swap[g] = cur
     return swap, skipped, complex_
 
