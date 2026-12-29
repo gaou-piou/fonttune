@@ -398,11 +398,8 @@ def main():
 
         if not tags:
             sys.exit("make_features.py: --features is empty (see --list)")
-        if "GSUB" not in font:
-            sys.exit(f"make_features.py: {path}: no GSUB table")
-
-        gsub = font["GSUB"].table
-        have = all_features(gsub)
+        gsub = font["GSUB"].table if "GSUB" in font else None
+        have = all_features(gsub) if gsub else []     # no GSUB: as a font without the tags
         # A weight or a cut may simply not carry a tag: Inter's italic has no
         # cv11 (no single-storey a), Roboto's italic no ss01. Skip it for this
         # file, but complain if no file has it at all (that is a typo).
