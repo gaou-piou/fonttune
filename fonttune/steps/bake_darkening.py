@@ -434,9 +434,26 @@ def fitting_upm(font):
     return min(TARGET_UPM, int(upm * 32000 / extent)) if extent else TARGET_UPM
 
 
+# Only these may be in a font that is rescaled: any other table may hold font units that
+# would stay behind (SVG documents, sbix offsets, Graphite, opbd/lcar/bsln, ...)
+RESCALABLE = frozenset((
+    # scaled by fontTools' scale_upem
+    "head", "hhea", "vhea", "hmtx", "vmtx", "maxp", "post", "OS/2", "glyf", "loca", "gvar", "CFF ",
+    "CFF2", "VARC", "GPOS", "GDEF", "BASE", "MATH", "COLR", "kern", "VORG", "HVAR", "VVAR", "MVAR",
+    # scaled here
+    "trak", "PCLT",
+    # no font units (bitmaps are measured in pixels)
+    "GlyphOrder", "cmap", "name", "GSUB", "gasp", "STAT", "fvar", "avar", "CPAL", "meta", "feat",
+    "prop", "morx", "mort", "ltag", "Zapf", "CBDT", "CBLC", "EBDT", "EBLC", "EBSC", "bdat", "bloc",
+    "FFTM", "PfEd", "MERG", "Debg", "BDF ", "GISD", "TSI0", "TSI1", "TSI2", "TSI3", "TSI5", "TSIB",
+    "TSIC", "TSID", "TSIJ", "TSIP", "TSIS", "TSIV",
+    # dropped before saving
+    "DSIG", "fpgm", "prep", "cvt ", "cvar", "hdmx", "LTSH", "VDMX", "TTFA"))
+
+
 def unscalable(font):
-    """The tables that hold font units and cannot be rescaled, as a list to name."""
-    found = [tag for tag in ("kerx", "ankr") if tag in font]
+    """The tables that hold (or may hold) font units and cannot be rescaled, as a list to name."""
+    found = sorted(tag.strip() for tag in font.keys() if tag not in RESCALABLE)
     if "kern" in font:
         try:            # an unreadable table stays raw bytes, without kernTables
             readable = all(hasattr(t, "kernTable") for t in font["kern"].kernTables)
@@ -445,6 +462,17 @@ def unscalable(font):
         if not readable:
             found.append("kern (fontTools cannot read it)")
     return found
+
+
+def scale_pclt(font, ratio):
+    """PCLT's pitch, x-height and cap height are in font units; fontTools keeps it as bytes."""
+    if "PCLT" not in font:
+        return
+    data = bytearray(font["PCLT"].data)
+    for offset in (8, 10, 16):
+        value, = struct.unpack_from(">H", data, offset)
+        struct.pack_into(">H", data, offset, round(value * ratio))
+    font["PCLT"].data = bytes(data)
 
 
 def scale_tracking(font, ratio):
@@ -464,8 +492,12 @@ def rescaled(path, upm, lowest):
     while upm >= lowest:
         font = TTFont(path)
         drop_instructions(font)
+        if "DSIG" in font:                  # a signature of the font as it was
+            del font["DSIG"]
         try:
-            scale_tracking(font, upm / font["head"].unitsPerEm)      # before scale_upem changes it
+            ratio = upm / font["head"].unitsPerEm       # before scale_upem changes it
+            scale_tracking(font, ratio)
+            scale_pclt(font, ratio)
             scale_upem(font, upm)
             font.save(io.BytesIO())
         except (struct.error, AssertionError, OverflowError, ValueError):

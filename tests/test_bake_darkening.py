@@ -695,3 +695,42 @@ def test_the_pipeline_converts_rescales_and_hints(tmp_path):
     assert r.returncode == 0, r.stdout + r.stderr
     built = TTFont(tmp_path / "out" / "t.ttf")
     assert built["head"].unitsPerEm == 16000 and "fpgm" in built and "wider" in r.stdout, r.stdout
+
+
+def _with_table(path, tag, data):
+    from fontTools.ttLib.tables.DefaultTable import DefaultTable
+    font = TTFont(path)
+    font[tag] = DefaultTable(tag)           # raw bytes, as fontTools writes them back
+    font[tag].data = data
+    font.save(path)
+    return path
+
+
+@pytest.mark.parametrize("tag", ["SVG ", "sbix", "Silf", "Glat", "opbd", "lcar", "bsln", "zzzz"])
+def test_a_table_that_cannot_be_rescaled_keeps_the_font(tmp_path, tag):
+    """Anything not known to be scaled, unitless or dropped may hold font units."""
+    from test_outlines import make_font
+    path = _with_table(make_font(tmp_path / "t.ttf", "truetype"), tag, b"\0" * 16)
+    before = path.read_bytes()
+    r = run("--ppem", "14.67", path)
+    assert r.returncode == 0 and f"cannot rescale {tag.strip()}" in r.stdout, r.stdout + r.stderr
+    assert path.read_bytes() == before
+
+
+def test_rescaling_scales_pclt_and_drops_the_signature(tmp_path):
+    import struct
+    from test_outlines import make_font
+    path = make_font(tmp_path / "t.ttf", "truetype")
+    pclt = bytearray(54)
+    struct.pack_into(">HH", pclt, 8, 600, 500)         # pitch, xHeight
+    struct.pack_into(">H", pclt, 16, 700)              # capHeight
+    _with_table(path, "PCLT", bytes(pclt))
+    _with_table(path, "DSIG", struct.pack(">LHH", 1, 0, 0))
+    _with_table(path, "FFTM", b"\0" * 28)
+    r = run("--ppem", "14.67", "--no-weight", path)
+    assert r.returncode == 0 and "units per em 1000 -> 16000" in r.stdout, r.stdout + r.stderr
+    with TTFont(path) as t:
+        data = t.reader["PCLT"]
+        assert struct.unpack_from(">HH", data, 8) == (9600, 8000)
+        assert struct.unpack_from(">H", data, 16) == (11200,)
+        assert "DSIG" not in t and "FFTM" in t

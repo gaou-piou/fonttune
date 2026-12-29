@@ -206,8 +206,10 @@ again. Rescaling drops TrueType instructions, so a font that has them is changed
 hint step follows. Do not enable the package's hinting snippet (`hintconf`) for such a font:
 programs that obey it and programs that do not would draw it differently. A variable TrueType
 font can only have darkening switched off (`none`), and only without hints (a `prep` that merely
-sets dropout control is not one). A font with `kerx`, `ankr` or an unreadable `kern` subtable is
-left as it is. One very wide glyph (a logo) can keep the units per em well below 16000: FreeType
+sets dropout control is not one). A font is rescaled only when every table in it
+is one that is rescaled, holds no font units, or is dropped: one with `kerx`, `ankr`, `SVG `,
+`sbix`, Graphite, an unreadable `kern` subtable or a table fonttune does not know is left as it
+is, and the line names the table. One very wide glyph (a logo) can keep the units per em well below 16000: FreeType
 then still darkens the font, and the build log says by about how much.
 
 Subpixel or grayscale antialiasing and the pixel size remain the program's choice. Darkening fades
