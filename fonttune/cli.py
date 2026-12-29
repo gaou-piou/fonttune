@@ -33,13 +33,13 @@ STEPS = [
     ("trak", "remove / bake the Apple trak table, or add STAT so HarfBuzz applies it"),
     ("otf2ttf", "convert CFF outlines to TrueType (cu2qu); FreeType then autohints them"),
     ("overlaps", "merge the contours of glyphs flagged as overlapping (static TrueType) and clear the flag"),
+    ("alts", "expose alternates only 'aalt' reaches as one cvXX per character (off by default)"),  # before every step that reads the features
     ("feature_cmap", "encode the alternates the baked features substitute, so they are hinted like letters"),
     ("bake_darkening", "draw FreeType's stem darkening into the outlines, so programs that never "
                        "darken (Chromium) show the same weight"),
     ("even_spacing", "class-kerning GPOS lookup that evens out letter pairs"),
     ("pixel_grid", "round advances and kerning to whole pixels at one ppem"),
     ("hint", "ttfautohint bytecode (FreeType runs it at hintmedium/hintfull only; see `hintconf`)"),
-    ("alts", "expose alternates only 'aalt' reaches as one cvXX per character (off by default)"),
     ("features", "bake OpenType features into the font (and rename with a suffix)"),
     ("gasp", "rewrite the gasp table (sized|smooth|gridfit)"),
 ]

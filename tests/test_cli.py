@@ -1031,3 +1031,57 @@ def test_monospace_fonts_are_not_offered_even_spacing(tmp_path, monkeypatch, cap
     assert "[even_spacing] skipped" in capsys.readouterr().out
     prompts.ask_config(DEFAULTS, facts([prop]))
     assert "even_spacing" in asked
+
+
+def alts_font(path):
+    """`a` has an alternate only aalt reaches; liga makes aa, case makes a.cap, both with one."""
+    from fontTools.feaLib.builder import addOpenTypeFeaturesFromString
+    from fontTools.fontBuilder import FontBuilder
+    from fontTools.pens.ttGlyphPen import TTGlyphPen
+
+    names = [".notdef", "a", "a.alt", "a.cap", "a.alt.cap", "a_a", "a_a.alt"]
+    fb = FontBuilder(1000, isTTF=True)
+    fb.setupGlyphOrder(names)
+    fb.setupCharacterMap({0x61: "a"})
+    fb.setupGlyf({n: TTGlyphPen(None).glyph() for n in names})
+    fb.setupHorizontalMetrics({n: (500, 0) for n in names})
+    fb.setupHorizontalHeader()
+    fb.setupNameTable({"familyName": "T", "styleName": "Regular"})
+    fb.setupOS2()
+    fb.setupPost()
+    addOpenTypeFeaturesFromString(fb.font, """
+        feature aalt { sub a by a.alt; sub a.cap by a.alt; sub a_a by a_a.alt; } aalt;
+        feature liga { sub a a by a_a; } liga;
+        feature case { sub a by a.cap; sub a.alt by a.alt.cap; } case;
+    """)
+    fb.save(str(path))
+    return path
+
+
+@pytest.mark.parametrize("via", ["flag", "fonts.conf", "no-feature-cmap"])
+def test_features_can_turn_on_what_alts_adds(tmp_path, via):
+    hb = pytest.importorskip("uharfbuzz")
+    from fontTools.ttLib import TTFont
+    path = alts_font(tmp_path / "t.ttf")
+    conf = tmp_path / "fonts.conf"
+    conf.write_text('<fontconfig><match target="font"><test name="family"><string>T</string></test>'
+                    '<edit name="fontfeatures"><string>cv01</string></edit></match></fontconfig>')
+    spec = ["--features", "fonts.conf", "--fonts-conf", str(conf)] if via == "fonts.conf" \
+        else ["--features", "cv01"] + (["--no-feature-cmap"] if via == "no-feature-cmap" else [])
+    r = run("run", "--no-config", "--no-ask", "--alts", *spec, "-o", str(tmp_path / "o"), str(path))
+    assert r.returncode == 0, r.stderr
+    out = tmp_path / "o" / "t.ttf"
+    encoded = "a" if via == "no-feature-cmap" else "a.alt"
+    assert TTFont(out).getBestCmap()[0x61] == encoded, r.stdout + r.stderr
+    font = hb.Font(hb.Face(hb.Blob.from_file_path(str(out))))
+    order = TTFont(out).getGlyphOrder()
+
+    def shape(text, features):
+        buf = hb.Buffer()
+        buf.add_str(text)
+        buf.guess_segment_properties()
+        hb.shape(font, buf, features)
+        return [order[i.codepoint] for i in buf.glyph_infos]
+    assert shape("a", {}) == ["a.alt"]
+    assert shape("aa", {}) == ["a_a.alt"]
+    assert shape("a", {"case": True}) == ["a.alt.cap"]

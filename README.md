@@ -10,7 +10,7 @@ PKGBUILDs fetch it as a git source on `main`).
 Inputs are copied to `-o` first; steps edit the copies. A `fonttune.json` in
 the output records the version and the steps applied.
 
-Order: weights, trak, otf2ttf, overlaps, feature_cmap, bake_darkening, even_spacing | pixel_grid, hint, alts, features, gasp.
+Order: weights, trak, otf2ttf, overlaps, alts, feature_cmap, bake_darkening, even_spacing | pixel_grid, hint, features, gasp.
 
 `overlaps` (`--overlaps`, on in the `clean` profile) merges the contours of the glyphs a static
 TrueType font flags as overlapping (OVERLAP_SIMPLE/COMPOUND) with skia-pathops and clears the
@@ -63,7 +63,8 @@ and CFF2 (variable) fonts are not re-hinted.
 but reach them only through `aalt` (Google Sans: single-storey a, J with a bar,
 slashed zero, ...), which no renderer applies to text. It adds one `cvXX` per
 character, off by default, so fontconfig `fontfeatures`, CSS or `features=fonts.conf`
-can turn on just the ones wanted. Accented letters go with their base letter,
+can turn on just the ones wanted. It runs before `feature_cmap` and `features`, so the same run can
+also bake the `cvXX` it adds (`--features cv01`, or one that fonts.conf turns on). Accented letters go with their base letter,
 ligatures with the component that has the alternate (f_t with t); the build prints
 the table (`fonttune/steps/expose_alts.py --list FONT...` shows it without changing
 anything). The lookups run last, so case/liga forms get their own alternate
