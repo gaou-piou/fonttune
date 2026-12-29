@@ -296,3 +296,32 @@ def test_an_abbreviating_legacy_family_does_not_make_the_typographic_one_broken(
     before = f.read_bytes()
     r = run(f)
     assert "nothing to do" in r.stdout and f.read_bytes() == before, r.stdout + r.stderr
+
+
+def test_a_second_run_does_not_append_the_suffix_again(tmp_path):
+    from test_cli import run
+    from test_outlines import make_font
+    path = make_font(tmp_path / "I.ttf", "truetype", "Inter")
+
+    def rename(suffix):
+        r = run("run", "--no-config", "--no-ask", "--feature-suffix", suffix, "--in-place", str(path))
+        assert r.returncode == 0, r.stdout + r.stderr
+        with TTFont(path) as t:
+            return t["name"].getDebugName(1), t["name"].getDebugName(6), path.read_bytes()
+
+    first = rename(" Alt")
+    assert first[0] == "Inter Alt"
+    second = rename(" Alt")
+    assert second == first
+    assert rename(" Two")[0] == "Inter Alt Two"
+    assert rename(" Two")[0] == "Inter Alt Two"
+
+
+def test_a_stock_name_ending_like_the_suffix_is_still_suffixed(tmp_path):
+    from test_cli import run
+    from test_outlines import make_font
+    path = make_font(tmp_path / "I.ttf", "truetype", "Grotesk Alt")
+    r = run("run", "--no-config", "--no-ask", "--feature-suffix", " Alt", "--in-place", str(path))
+    assert r.returncode == 0, r.stderr
+    with TTFont(path) as t:
+        assert t["name"].getDebugName(1) == "Grotesk Alt Alt"

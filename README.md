@@ -84,6 +84,8 @@ registers them (one that had no `calt` gets one). A font without a tag, or witho
 it is for that tag; a tag no font of the set has fails the build. Features that are wrong for all
 text (aalt, ordn, salt, dlig, hlig, hist, frac, numr, dnom) are refused. `--feature-family` and
 `--feature-suffix` rename the CFF table and the variable instances' PostScript names too.
+The font records the suffix it was given (a name record), so a second build over the same files
+does not append it again; a stock name that happens to end like the suffix still gets it.
 Names that abbreviate the family ("IBM Plex Sans Cond ExtLt", PostScript "Adwaita-Mono") are
 renamed as well: a suffix is appended to them, `--feature-family` builds them from the new
 family and the style, and PostScript names are always built that way (at most 63 characters).

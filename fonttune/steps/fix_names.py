@@ -285,8 +285,16 @@ def rename_family(font, base, new):
                                      else was + ps_chars(suffix or new))
 
 
+# the name record that says which suffix the family already got
+SUFFIX_MARK = "fonttune feature_suffix:"
+
+
 def suffix_family(font, suffix):
-    """Append suffix to the family name, everywhere it stands for the family."""
+    """Append suffix to the family name, everywhere it stands for the family.
+
+    -> the family name before, or None when this suffix was appended already (a second
+    build over the same files): the font carries a record of it. A name that merely ends
+    like the suffix has no record and gets it."""
     if suffix.split()[-1].lower() in PANGO_STYLE_WORDS:
         sys.exit(f"fix_names.py: pango reads the last word of '{suffix}' as a "
                  f"style and drops it from the family name; pick another suffix")
@@ -294,7 +302,12 @@ def suffix_family(font, suffix):
     base = name.getDebugName(16) or name.getDebugName(1)
     if not base:
         sys.exit("fix_names.py: no family name in the font")
+    marks = [r for r in name.names if r.toUnicode(errors="replace").startswith(SUFFIX_MARK)]
+    if base.endswith(suffix) and any(r.toUnicode() == SUFFIX_MARK + suffix for r in marks):
+        return None
     rename_family(font, base, base + suffix)
+    name.names = [r for r in name.names if r not in marks]
+    name.addName(SUFFIX_MARK + suffix, platforms=((3, 1, 0x409),))
     return base
 
 
@@ -319,6 +332,8 @@ def main():
             ok, info = compiles(name, font)
         renamed = suffix_family(font, a.suffix) if a.suffix else None
         short = path.split("/")[-1]
+        if a.suffix and renamed is None:
+            print(f"  {short}: already has the suffix '{a.suffix}', not appended again")
         if not (fixed or dropped or renamed):
             print(f"  {short}: name table intact, nothing to do")
             continue
