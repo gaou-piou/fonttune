@@ -356,7 +356,7 @@ def run(cfg, ns, fonts, out, dry):
     if "pixel_grid" in plan and not truetype:
         plan.remove("pixel_grid")
         note("pixel_grid needs TrueType fonts (enable otf2ttf); skipped")
-    targets = output_paths(fonts, kinds, None if ns.in_place else out, "otf2ttf" in plan, dry)
+    targets = output_paths(fonts, kinds, None if ns.in_place else out, "otf2ttf" in plan)
     print("fonttune", __version__, "plan:", ", ".join(plan) or "(copy only)")
     from . import report
     if report.wanted(cfg):
@@ -522,7 +522,7 @@ def run(cfg, ns, fonts, out, dry):
         report.run(cfg, [*ttfs, *collections], hintstyle())
 
 
-def output_paths(fonts, kinds, out, converting, dry):
+def output_paths(fonts, kinds, out, converting):
     """Where each input's result goes (the otf2ttf step turns an .otf into a .ttf), after
     checking, before anything is written, that no font would be lost."""
     finals = []

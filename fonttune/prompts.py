@@ -208,7 +208,9 @@ def ask_config(cfg, facts, skip=()):
             "\n\nApple fonts carry a table of extra letter-spacing per point size (looser "
             "when small, tighter when large). macOS applies it; on Linux every program "
             "treats it differently, so the same text has a different width in GTK, Chromium "
-            "and Firefox." + _table_text(facts.get("trak_usage", []))), opts, cur)
+            "and Firefox. A tool that rewrites the font afterwards (FontForge, so Nerd Fonts "
+            "patching) drops the table: only a baked choice (strip, auto, usage, a size) "
+            "survives that." + _table_text(facts.get("trak_usage", []))), opts, cur)
         if cfg["trak"] == "custom":
             cfg["trak"] = number("trak", "point size")
     if facts.get("variable") and ask("pixel_grid"):
