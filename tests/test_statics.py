@@ -237,3 +237,26 @@ def test_fit_weight_on_an_axis_starting_at_400(tmp_path):
     r = subprocess.run([sys.executable, "-I", str(STEP.parent / "fit_weight.py"), str(vf)],
                        capture_output=True, text=True)
     assert "Traceback" not in r.stderr, r.stderr
+
+
+def test_regular_wght_keeps_light_weights_of_an_axis_above_100(tmp_path):
+    from fontTools.ttLib import TTFont
+    vf = variable(tmp_path / "v.ttf", wght=(300, 400, 700))
+    r, statics = cut(tmp_path, vf, "--weights", "200 300 400 500", "--regular-wght", "360")
+    got = {TTFont(p)["OS/2"].usWeightClass: p for p in statics}
+    assert sorted(got) == [300, 400, 500], r.stdout
+    assert "Light" in r.stdout and "(wght 300)" in r.stdout
+    assert "skipped ExtraLight (200)" in r.stdout          # said, not dropped silently
+
+
+def test_regular_wght_on_an_axis_starting_at_regular(tmp_path):
+    vf = variable(tmp_path / "v.ttf", wght=(400, 400, 900))
+    r, statics = cut(tmp_path, vf, "--weights", "300 400 700", "--regular-wght", "450")
+    assert len(statics) == 2 and "skipped Light (300)" in r.stdout, r.stdout
+
+
+def test_statics_say_which_weights_they_skip(tmp_path):
+    vf = variable(tmp_path / "v.ttf", wght=(300, 400, 700))
+    r, statics = cut(tmp_path, vf, "--weights", "100 400 900")
+    assert len(statics) == 1
+    assert "skipped Thin (100)" in r.stdout and "skipped Black (900)" in r.stdout

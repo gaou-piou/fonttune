@@ -276,5 +276,7 @@ terminal when `STATIC_OPSZ` is unset. With
 `--regular-wght auto` the Regular is cut at the weight whose horizontal bars
 land on whole pixels at 16 ppem, measured at the `--axis` pins that are being
 cut (`fonttune fit-weight [--axis TAG=VALUE ...] FONT.ttf` shows the
-table), and the lighter weights are re-spaced to match. Run `fonttune run` on
+table), and the lighter weights are re-spaced to match (those below Regular
+from the axis minimum, at least 100). A requested weight outside the axis is
+skipped, and `statics` says so. Run `fonttune run` on
 the output afterwards.

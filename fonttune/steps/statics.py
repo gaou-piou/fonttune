@@ -36,8 +36,9 @@ mixes widths or voices in one family.
 
 --regular-wght N (or "auto": measured with fit_weight.py) cuts the Regular at
 wght N instead of 400 and, unless --no-scale, re-spaces the weights below 700
-linearly (100-400 and 400-700) so the family stays evenly stepped; the files
-are still named as the standard weights.
+linearly (400-700, and the lighter ones from the axis minimum, at least 100,
+to 400) so the family stays evenly stepped; the files are still named as the
+standard weights. A weight the axis does not reach is skipped, with a line.
 """
 import argparse
 import math
@@ -65,8 +66,11 @@ def num(s, prog="statics"):
     return int(v) if v.is_integer() else v
 
 
-def cut_for(w, regular, scale):
-    """wght to cut for the standard weight w when Regular is cut at `regular`."""
+def cut_for(w, regular, scale, lightest=100):
+    """wght to cut for the standard weight w when Regular is cut at `regular`.
+
+    The weights below Regular are re-spaced from `lightest`, the axis minimum (at
+    least 100), so that the axis ends keep their weight."""
     if regular is None or regular == 400:
         return w
     if w == 400:
@@ -74,7 +78,9 @@ def cut_for(w, regular, scale):
     if not scale or w >= 700:
         return w
     if w < 400:
-        return round(100 + (w - 100) * (regular - 100) / 300)
+        if lightest >= 400:          # no lighter weight to re-space
+            return w
+        return round(lightest + (w - lightest) * (regular - lightest) / (400 - lightest))
     return round(regular + (w - 400) * (700 - regular) / 300)
 
 
@@ -130,7 +136,10 @@ def make_static(path, outdir, family, suffix, weight, cut, pins):
     if wax is None:
         sys.exit(f"statics: {path} has no wght axis")
     if not wax.minValue <= cut <= wax.maxValue:
-        return None  # this master does not reach that weight
+        # this master does not reach that weight
+        print(f"statics: skipped {WEIGHTS[weight]} ({weight}): wght {cut:g} is outside "
+              f"{wax.minValue:g}-{wax.maxValue:g} in {os.path.basename(path)}")
+        return None
     italic_src = bool(font["OS/2"].fsSelection & FS_ITALIC) or font["post"].italicAngle != 0
     limits = {t: a.defaultValue for t, a in axes.items()}
     limits.update(pins)
@@ -218,6 +227,11 @@ def main(argv=None):
         if w not in WEIGHTS:
             sys.exit(f"statics: weight {w} is not one of {sorted(WEIGHTS)}")
     per_font = {path: clamp_pins(path, pins) for path in a.fonts}
+    lightest = {}
+    for path in a.fonts:
+        with TTFont(path, lazy=True) as font:
+            lightest[path] = max(100, next(ax.minValue for ax in font["fvar"].axes
+                                           if ax.axisTag == "wght"))
     regular = None
     if a.regular_wght:
         if a.regular_wght == "auto":
@@ -241,7 +255,8 @@ def main(argv=None):
     for path in a.fonts:
         for w in weights:
             if make_static(path, a.outdir, a.family, a.suffix, w,
-                           cut_for(w, regular, not a.no_scale), per_font[path]):
+                           cut_for(w, regular, not a.no_scale, lightest[path]),
+                           per_font[path]):
                 made += 1
     if not made:
         sys.exit("statics: no instance produced")
