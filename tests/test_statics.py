@@ -260,3 +260,35 @@ def test_statics_say_which_weights_they_skip(tmp_path):
     r, statics = cut(tmp_path, vf, "--weights", "100 400 900")
     assert len(statics) == 1
     assert "skipped Thin (100)" in r.stdout and "skipped Black (900)" in r.stdout
+
+
+def test_statics_ital_pin_makes_an_italic(tmp_path):
+    from fontTools.ttLib import TTFont
+    vf = variable(tmp_path / "v.ttf", extra=[("ital", 0, 0, 1, "Italic")])
+    _, [upright] = cut(tmp_path, vf, "--weights", "400", out="r")
+    _, [italic] = cut(tmp_path, vf, "--weights", "400", "--axis", "ital=1", out="i")
+    assert upright.name == "T-Regular.ttf" and italic.name == "T-Italic.ttf"
+    f = TTFont(italic)
+    assert f["OS/2"].fsSelection & 0x41 == 1 and f["head"].macStyle == 2
+    assert f["name"].getDebugName(2) == "Italic"
+
+
+def test_statics_ital_pin_zero_is_upright_on_an_italic_default(tmp_path):
+    from fontTools.ttLib import TTFont
+    vf = variable(tmp_path / "v.ttf", extra=[("ital", 0, 1, 1, "Italic")])
+    f = TTFont(vf)
+    f["OS/2"].fsSelection, f["head"].macStyle, f["post"].italicAngle = 1, 2, -10
+    f.save(vf)
+    _, [upright] = cut(tmp_path, vf, "--weights", "400", "--axis", "ital=0", out="r")
+    _, [italic] = cut(tmp_path, vf, "--weights", "400", out="i")
+    u = TTFont(upright)
+    assert upright.name == "T-Regular.ttf" and italic.name == "T-Italic.ttf"
+    assert not u["OS/2"].fsSelection & 1 and u["post"].italicAngle == 0
+
+
+def test_statics_ital_pin_that_clamps_to_upright(tmp_path):
+    vf = variable(tmp_path / "v.ttf", extra=[("ital", 0, 0, 1, "Italic")])
+    r = subprocess.run([sys.executable, "-I", str(STEP), "-o", str(tmp_path / "o"), "--family",
+                        "T", "--weights", "400", "--axis", "ital=-12", str(vf)],
+                       capture_output=True, text=True)
+    assert r.returncode != 0 and "clamps to 0" in r.stderr and not (tmp_path / "o").exists()

@@ -264,7 +264,7 @@ is found, 2 when a file cannot be read. `--fontbakery` also runs
 [--axis TAG=VALUE ...] [--regular-wght N|auto] [--no-scale] VF.ttf...`
 cuts static instances (fontTools instancer) and writes RIBBI names, OS/2 and
 italic metadata. Pin other axes with `--axis` (`opsz=14`, `slnt=-10`,
-`FLAR=100`); `opsz=auto` is the GNOME interface size in points (without
+`FLAR=100`; a non-zero `slnt` or `ital` makes the cut an italic); `opsz=auto` is the GNOME interface size in points (without
 text-scaling-factor, which GTK applies through the resolution), the value
 Pango 1.56.2+ gives a variable font's opsz (measured on Pango 1.58: a 12 pt
 layout renders pixel for pixel as opsz=12, at 96 and 120 dpi; Roboto Flex at opsz 14 instead has 2.3% less

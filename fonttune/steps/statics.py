@@ -30,7 +30,9 @@ Pango (1.56.2 and later) sets opsz to the point size when it draws a variable
 font, outlines included, so statics cut there look like the VF does in the UI (Roboto
 Flex at 12 pt / 16 px: opsz 14 instead of 12 is 2.3% less ink, 1.2% narrower).
 A pin outside the axis range is clamped to it. A font counts as italic when slnt is pinned to a
-non-zero value or the input font is already italic (fsSelection / italicAngle).
+non-zero value, when its ital axis (if it has one) is at a non-zero value, or,
+without an ital axis, when the input font is already italic (fsSelection /
+italicAngle).
 --suffix is appended to the family ("Condensed", "Flare") so fontconfig never
 mixes widths or voices in one family.
 
@@ -122,9 +124,10 @@ def clamp_pins(path, pins, prog="statics"):
         if clamped[t] != pins[t]:
             print(f"{prog}: {t}={pins[t]:g} is outside {axes[t][0]:g}-{axes[t][1]:g} "
                   f"in {os.path.basename(path)}, using {clamped[t]:g}")
-    if pins.get("slnt") and not clamped["slnt"]:
-        sys.exit(f"{prog}: slnt={pins['slnt']:g} clamps to 0 in {path}, which would "
-                 "overwrite the upright")
+    for tag in ("slnt", "ital"):
+        if pins.get(tag) and not clamped[tag]:
+            sys.exit(f"{prog}: {tag}={pins[tag]:g} clamps to 0 in {path}, which would "
+                     "overwrite the upright")
     return clamped
 
 
@@ -144,7 +147,11 @@ def make_static(path, outdir, family, suffix, weight, cut, pins):
     limits = {t: a.defaultValue for t, a in axes.items()}
     limits.update(pins)
     limits["wght"] = cut
-    italic = italic_src or bool(pins.get("slnt", 0))
+    # an ital axis says which of the two this instance is, whatever the source's
+    # flags say about its default
+    ital = limits.get("ital")
+    italic = italic_src if ital is None else bool(ital)
+    italic = italic or bool(pins.get("slnt", 0))
     # REMOVE merges overlapping contours. The default (KEEP_AND_SET_FLAGS) marks
     # every glyph OVERLAP_SIMPLE, and FreeType renders such glyphs with 4x4
     # oversampling: slower and slightly different coverage at the joins.
@@ -193,6 +200,8 @@ def make_static(path, outdir, family, suffix, weight, cut, pins):
     font["head"].macStyle = (1 if weight == 700 else 0) | (2 if italic else 0)
     if "slnt" in pins:
         font["post"].italicAngle = float(pins["slnt"])
+    if not italic:
+        font["post"].italicAngle = 0
     angle = -font["post"].italicAngle
     hhea = font["hhea"]
     if italic and angle:
