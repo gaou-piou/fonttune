@@ -52,6 +52,7 @@ from fontTools.ttLib import TTFont
 from fontTools.ttLib.tables import otTables
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from gsub_alike import called_by, produced, subtables  # noqa: E402
 from make_features import add_target, sort_feature_list  # noqa: E402
 
 # Combining marks -> the spacing character a font draws them as.
@@ -63,11 +64,6 @@ MARKS = {
 LATIN = re.compile(r"^LATIN (SMALL|CAPITAL) LETTER ([A-Z]+)(?: WITH .*)?$")
 
 
-def subtables(lookup):
-    for st in lookup.SubTable:
-        yield (st.ExtSubTable if lookup.LookupType == 7 else st)
-
-
 def scan(font):
     """-> ({src: [alternates]} reached only through aalt, set of cv tags in the font)."""
     if "GSUB" not in font:
@@ -75,34 +71,22 @@ def scan(font):
     g = font["GSUB"].table
     if not g.FeatureList or not g.LookupList:
         return {}, set()
-    aalt, used, reached = set(), set(), set()
+    aalt, used = set(), set()
     tags = {fr.FeatureTag for fr in g.FeatureList.FeatureRecord}
     for fr in g.FeatureList.FeatureRecord:
         (aalt if fr.FeatureTag == "aalt" else used).update(fr.Feature.LookupListIndex)
+    variations = getattr(g, "FeatureVariations", None)
+    for rec in variations.FeatureVariationRecord if variations else []:
+        for s in rec.FeatureTableSubstitution.SubstitutionRecord:
+            if g.FeatureList.FeatureRecord[s.FeatureIndex].FeatureTag != "aalt":
+                used.update(s.Feature.LookupListIndex)
     # lookups called from contextual lookups of other features count as reached
     todo = list(used)
     while todo:
-        for st in subtables(g.LookupList.Lookup[todo.pop()]):
-            for attr in ("SubstLookupRecord", "SubstLookupRecords"):
-                for rec in getattr(st, attr, None) or []:
-                    if rec.LookupListIndex not in used:
-                        used.add(rec.LookupListIndex)
-                        todo.append(rec.LookupListIndex)
-            for rs in getattr(st, "ChainSubRuleSet", None) or getattr(st, "SubRuleSet", None) or []:
-                for r in (getattr(rs, "ChainSubRule", None) or getattr(rs, "SubRule", None) or []):
-                    for rec in r.SubstLookupRecord:
-                        if rec.LookupListIndex not in used:
-                            used.add(rec.LookupListIndex)
-                            todo.append(rec.LookupListIndex)
-    for i in used - aalt:
-        for st in subtables(g.LookupList.Lookup[i]):
-            # single: glyph; multiple (type 2): list of glyphs
-            for v in (getattr(st, "mapping", None) or {}).values():
-                reached.update([v] if isinstance(v, str) else v)
-            for v in (getattr(st, "alternates", None) or {}).values():
-                reached.update(v)
-            for ligs in (getattr(st, "ligatures", None) or {}).values():
-                reached.update(l.LigGlyph for l in ligs)
+        for i in called_by(g.LookupList.Lookup[todo.pop()]) - used:
+            used.add(i)
+            todo.append(i)
+    reached = produced(g.LookupList.Lookup[i] for i in used)
     found = {}
     for i in aalt - used:
         for st in subtables(g.LookupList.Lookup[i]):

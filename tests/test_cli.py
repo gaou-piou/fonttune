@@ -1238,3 +1238,46 @@ def test_fraction_features_are_refused(tmp_path, tag, capsys, monkeypatch):
                     f'<edit name="fontfeatures"><string>{tag}</string></edit></match></fontconfig>')
     assert features_from_conf(conf, "") == []
     assert f"'{tag}' skipped (refused by make_features.py)" in capsys.readouterr().err
+
+
+def test_alts_skips_what_a_class_based_context_already_reaches(tmp_path, monkeypatch):
+    """A format 2 (class based) context of another feature reaches a.alt: it is no hidden
+    alternate (Noto's ktVSI forms)."""
+    monkeypatch.syspath_prepend(str(BIN.parent.parent))
+    from fontTools.feaLib.builder import addOpenTypeFeaturesFromString
+    from fontTools.ttLib import TTFont
+    from fontTools.ttLib.tables import otTables
+
+    from fonttune.steps.expose_alts import scan
+
+    path = features_font(tmp_path / "t.ttf", "", names=("a", "b", "c", "a.alt", "b.alt"),
+                         cmap={ord(c): c for c in "abc"})
+    font = TTFont(path)
+    addOpenTypeFeaturesFromString(font, """
+        feature aalt { sub a by a.alt; sub b by b.alt; } aalt;
+        lookup N { sub a by a.alt; } N;
+        feature calt { sub a' lookup N c; } calt;
+    """)
+    gsub = font["GSUB"].table
+    chain = next(lk for lk in gsub.LookupList.Lookup if lk.LookupType == 6)
+    st = otTables.ChainContextSubst()
+    st.Format = 2
+    st.Coverage = otTables.Coverage()
+    st.Coverage.glyphs = ["a"]
+    st.BacktrackClassDef, st.InputClassDef, st.LookAheadClassDef = (otTables.ClassDef()
+                                                                    for _ in range(3))
+    st.BacktrackClassDef.classDefs = {}
+    st.InputClassDef.classDefs = {"a": 1}
+    st.LookAheadClassDef.classDefs = {"c": 1}
+    rule = otTables.ChainSubClassRule()
+    rule.Backtrack, rule.Input, rule.LookAhead = [], [], [1]
+    rule.BacktrackGlyphCount, rule.InputGlyphCount, rule.LookAheadGlyphCount = 0, 1, 1
+    rule.SubstLookupRecord = chain.SubTable[0].SubstLookupRecord
+    rule.SubstCount = len(rule.SubstLookupRecord)
+    rules = otTables.ChainSubClassSet()
+    rules.ChainSubClassRule, rules.ChainSubClassRuleCount = [rule], 1
+    st.ChainSubClassSet, st.ChainSubClassSetCount = [None, rules], 2
+    chain.SubTable = [st]
+    font.save(path)
+
+    assert scan(TTFont(path))[0] == {"b": ["b.alt"]}
