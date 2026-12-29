@@ -198,6 +198,74 @@ def add_target(gsub, tag):
     return index
 
 
+def bake(gsub, target, tags):
+    """Put the lookups of tags into the target feature, wherever they are registered.
+
+    Every target record gets all of them. A language system that registers one of
+    the tags but no target record (FreeSerif: ss02 for Devanagari, calt only for
+    other scripts) gets a new record holding the lookups of the tags it registers.
+    Where a FeatureVariations record replaces the lookups of either, the target
+    gets a substitution too.
+    """
+    records = gsub.FeatureList.FeatureRecord
+    baked = [i for i, fr in enumerate(records) if fr.FeatureTag in tags]
+    # target record index -> the records whose lookups it takes
+    takes = {i: baked for i, fr in enumerate(records) if fr.FeatureTag == target}
+    made = {}
+    for sr in gsub.ScriptList.ScriptRecord:
+        for ls in [sr.Script.DefaultLangSys] + [lr.LangSys for lr in sr.Script.LangSysRecord or []]:
+            if not ls:
+                continue
+            here = {*ls.FeatureIndex, getattr(ls, "ReqFeatureIndex", 0xFFFF)} - {0xFFFF, None}
+            wanted = tuple(sorted(i for i in here if records[i].FeatureTag in tags))
+            if not wanted or any(records[i].FeatureTag == target for i in here):
+                continue
+            if wanted not in made:
+                fr = otTables.FeatureRecord()
+                fr.FeatureTag, fr.Feature = target, _feature(())
+                records.append(fr)
+                gsub.FeatureList.FeatureCount = len(records)
+                made[wanted] = len(records) - 1
+                takes[made[wanted]] = list(wanted)
+            ls.FeatureIndex.append(made[wanted])
+            ls.FeatureCount = len(ls.FeatureIndex)
+
+    own = {c: set(records[c].Feature.LookupListIndex) for c in takes}
+    for c, sources in takes.items():
+        feature = records[c].Feature
+        feature.LookupListIndex = sorted(own[c].union(*(records[s].Feature.LookupListIndex
+                                                        for s in sources)))
+        feature.LookupCount = len(feature.LookupListIndex)
+
+    variations = getattr(gsub, "FeatureVariations", None)
+    for rec in variations.FeatureVariationRecord if variations else []:
+        table = rec.FeatureTableSubstitution
+        subs = {s.FeatureIndex: s for s in table.SubstitutionRecord}
+        new = {}
+        for c, sources in takes.items():
+            if c not in subs and not any(s in subs for s in sources):
+                continue
+            base = subs[c].Feature.LookupListIndex if c in subs else own[c]
+            new[c] = _feature(set(base).union(
+                *((subs[s].Feature if s in subs else records[s].Feature).LookupListIndex
+                  for s in sources)))
+        for c, feature in new.items():
+            if c not in subs:
+                subs[c] = otTables.FeatureTableSubstitutionRecord()
+                subs[c].FeatureIndex = c
+            subs[c].Feature = feature
+        table.SubstitutionRecord = [subs[i] for i in sorted(subs)]
+        table.SubstitutionCount = len(subs)
+
+
+def _feature(lookups):
+    feature = otTables.Feature()
+    feature.FeatureParams = None
+    feature.LookupListIndex = sorted(lookups)
+    feature.LookupCount = len(feature.LookupListIndex)
+    return feature
+
+
 def sort_feature_list(gsub):
     """Put FeatureList back in tag order and remap every index that points
     into it. The format wants FeatureRecords sorted by tag; appending one
@@ -389,14 +457,9 @@ def main():
         else:
             created = ""
 
-        # Merge the lookups of every requested tag into every carrier record,
+        # Merge the lookups of the requested tags into the carrier records,
         # keeping the font's own lookup order.
-        for fr in records_of(gsub, a.target):
-            lookups = set(fr.Feature.LookupListIndex)
-            for tag in file_tags:
-                lookups |= lookups_of(gsub, tag)
-            fr.Feature.LookupListIndex = sorted(lookups)
-            fr.Feature.LookupCount = len(lookups)
+        bake(gsub, a.target, file_tags)
 
         # Report script mismatches instead of hiding them: a tag registered
         # for fewer scripts than the carrier means the lookups now run for

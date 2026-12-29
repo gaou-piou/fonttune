@@ -1085,3 +1085,138 @@ def test_features_can_turn_on_what_alts_adds(tmp_path, via):
     assert shape("a", {}) == ["a.alt"]
     assert shape("aa", {}) == ["a_a.alt"]
     assert shape("a", {"case": True}) == ["a.alt.cap"]
+
+
+MAKE_FEATURES = Path(__file__).resolve().parent.parent / "fonttune" / "steps" / "make_features.py"
+
+
+def make_features(*a):
+    return subprocess.run([sys.executable, "-I", str(MAKE_FEATURES), *map(str, a)],
+                          capture_output=True, text=True)
+
+
+def features_font(path, fea, names=("a", "b", "c"), cmap=None):
+    from fontTools.feaLib.builder import addOpenTypeFeaturesFromString
+    from fontTools.fontBuilder import FontBuilder
+    from fontTools.pens.ttGlyphPen import TTGlyphPen
+
+    order = [".notdef", *names, *(f"{n}.x" for n in names), *(f"{n}.y" for n in names)]
+    fb = FontBuilder(1000, isTTF=True)
+    fb.setupGlyphOrder(order)
+    fb.setupCharacterMap(cmap or {ord(n): n for n in names})
+    fb.setupGlyf({n: TTGlyphPen(None).glyph() for n in order})
+    fb.setupHorizontalMetrics({n: (500, 0) for n in order})
+    fb.setupHorizontalHeader()
+    fb.setupNameTable({"familyName": "T", "styleName": "Regular"})
+    fb.setupOS2()
+    fb.setupPost()
+    if fea:
+        addOpenTypeFeaturesFromString(fb.font, fea)
+    fb.save(str(path))
+    return path
+
+
+def shaped(path, text, script, language="dflt", features=None):
+    hb = pytest.importorskip("uharfbuzz")
+    from fontTools.ttLib import TTFont
+    font = hb.Font(hb.Face(hb.Blob.from_file_path(str(path))))
+    order = TTFont(path).getGlyphOrder()
+    buf = hb.Buffer()
+    buf.add_str(text)
+    buf.guess_segment_properties()
+    buf.script = script
+    if language != "dflt":
+        buf.language = language
+    hb.shape(font, buf, features or {})
+    return [order[i.codepoint] for i in buf.glyph_infos]
+
+
+# ss02 is registered where calt is not (FreeSerif: ss02 for Devanagari only), with different
+# lookups per language system
+PARTIAL_CALT = """
+languagesystem DFLT dflt;
+languagesystem latn dflt;
+languagesystem cyrl dflt;
+languagesystem grek dflt;
+languagesystem latn TRK;
+lookup CALT { sub c by c.x; } CALT;
+lookup A { sub a by a.x; } A;
+lookup B { sub b by b.x; } B;
+feature calt { script latn; language dflt; lookup CALT; } calt;
+feature ss02 {
+    script cyrl; language dflt; lookup A;
+    script grek; language dflt; lookup B;
+    script latn; language TRK exclude_dflt; lookup A;
+} ss02;
+"""
+
+
+def test_features_reach_every_language_system_that_registers_them(tmp_path):
+    from fontTools.ttLib import TTFont
+    path = features_font(tmp_path / "t.ttf", PARTIAL_CALT)
+    ref = {key: shaped(path, "abc", *key, features={"ss02": True})
+           for key in (("Latn", "dflt"), ("Latn", "tr"), ("Cyrl", "dflt"), ("Grek", "dflt"))}
+    r = make_features("--features", "ss02", path)
+    assert r.returncode == 0, r.stderr
+    for (script, language), want in ref.items():
+        got = shaped(path, "abc", script, language)
+        if (script, language) == ("Latn", "dflt"):   # its calt takes the lookups as before
+            continue
+        assert got == want, (script, language)
+    gsub = TTFont(path)["GSUB"].table
+    tags = [fr.FeatureTag for fr in gsub.FeatureList.FeatureRecord]
+    assert tags == sorted(tags)
+
+
+def test_features_survive_a_feature_variation(tmp_path):
+    """A FeatureVariations substitution replaces a feature's lookups: the carrier must keep the
+    baked ones there, and take the substituted ones of the baked tag."""
+    from fontTools.feaLib.builder import addOpenTypeFeaturesFromString
+    from fontTools.fontBuilder import FontBuilder
+    from fontTools.ttLib import TTFont
+
+    path = features_font(tmp_path / "t.ttf", "")
+    font = TTFont(path)
+    fb = FontBuilder(font=font)
+    fb.setupFvar([("wght", 100, 400, 900, "Weight")], [])
+    fb.setupGvar({})
+    addOpenTypeFeaturesFromString(font, """
+        conditionset heavy { wght 600 900; } heavy;
+        lookup A { sub a by a.x; } A;
+        lookup H { sub a by a.y; } H;
+        lookup C { sub c by c.x; } C;
+        lookup K { sub c by c.y; } K;
+        feature calt { lookup C; } calt;
+        feature ss02 { lookup A; } ss02;
+        variation ss02 heavy { lookup H; } ss02;
+        variation calt heavy { lookup K; } calt;
+    """)
+    font.save(path)
+    hb = pytest.importorskip("uharfbuzz")
+
+    def at(weight, features):
+        hbf = hb.Font(hb.Face(hb.Blob.from_file_path(str(path))))
+        hbf.set_variations({"wght": weight})
+        buf = hb.Buffer()
+        buf.add_str("abc")
+        buf.guess_segment_properties()
+        hb.shape(hbf, buf, features)
+        order = TTFont(path).getGlyphOrder()
+        return [order[i.codepoint] for i in buf.glyph_infos]
+    want = {w: at(w, {"ss02": True}) for w in (400, 800)}
+    assert want == {400: ["a.x", "b", "c.x"], 800: ["a.y", "b", "c.y"]}
+    r = make_features("--features", "ss02", path)
+    assert r.returncode == 0, r.stderr
+    assert {w: at(w, {}) for w in (400, 800)} == want
+
+
+def test_a_font_without_gsub_does_not_stop_the_set(tmp_path):
+    with_gsub = features_font(tmp_path / "t.ttf", "feature ss02 { sub a by a.x; } ss02;")
+    without = features_font(tmp_path / "n.ttf", "")
+    before = without.read_bytes()
+    r = make_features("--features", "ss02", "-o", tmp_path / "o", with_gsub, without)
+    assert r.returncode == 0, r.stderr
+    assert (tmp_path / "o" / "n.ttf").read_bytes() == before
+    assert "'ss02' missing from 1 file(s)" in r.stdout
+    r = make_features("--features", "ss02", without)       # alone: no font has the tag
+    assert r.returncode != 0 and "no font in this set has ss02" in r.stderr
