@@ -89,8 +89,10 @@ default instance. Each glyph is taken at the master where it reaches furthest, a
 the corrections that had no room (a variable font with very tight masters loses most tightening).
 A font that kerns through the legacy `kern` table has those pairs copied into
 GPOS, because shapers stop reading the table once GPOS has a kern feature (the table stays for
-programs that read only it). A font whose kerning cannot be copied (`kerx`, an unreadable,
-minimum or cross-stream subtable, right-to-left pairs) is left as it is, and the log says why.
+programs that read only it). Right-to-left pairs are not copied: right-to-left scripts without a
+GPOS kern feature get none added and go on reading the table. A font whose kerning cannot be
+copied (`kerx`, an unreadable, minimum or cross-stream subtable) is left as it is, and the log
+says why.
 
 `pixel_grid` rounds advances and kerning (GPOS and the legacy `kern` table) to whole pixels at
 one ppem, in static TrueType fonts. Glyphs that connect through their advance edge (box and block

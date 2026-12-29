@@ -10,8 +10,9 @@ Accented letters share the correction of their base letter (class kerning), and 
 font's own kerning is kept: a glyph pair it already kerns is left alone. A negative
 correction is limited by the full-height outlines of the two glyphs it applies to (at
 every master of a variable font, each glyph at the master where it reaches furthest),
-so no pair that was clear comes closer than 10 units/1000 em. Legacy 'kern' table kerning is copied into GPOS where the new feature
-would otherwise hide it from shapers.
+so no pair that was clear comes closer than 10 units/1000 em. Legacy 'kern' table
+kerning is copied into GPOS where the new feature would otherwise hide it from
+shapers; right-to-left scripts that read the table keep reading it.
 
   even_spacing.py [--script latin,greek,cyrillic|all] [--ppem 16] [--report PAIRS]
                   [--stats] -o OUTDIR FONT...
@@ -21,6 +22,7 @@ by hand (the metric should ask for roughly those kerns); --max/--min follow the 
 size (1 px / 0.1 px). Any of --depth --strength --max --min overrides its fit.
 """
 import argparse, itertools, math, operator, os, statistics, unicodedata
+from fontTools import unicodedata as ftunicode
 from fontTools.ttLib import TTFont, newTable
 from fontTools.pens.basePen import BasePen
 from fontTools.otlLib.builder import (buildPairPosClassesSubtable, buildPairPosGlyphsSubtable,
@@ -205,10 +207,6 @@ def existing_kerning(f, scripts):
         for r in gpos.ScriptList.ScriptRecord)
     # a shaper reads 'kern' exactly where GPOS has no kern feature
     pairs = legacy_pairs(f) if hidden and ("kern" in f or "kerx" in f) else {}
-    if pairs:
-        rtl = closure(f, [c for c in f.getBestCmap() if unicodedata.bidirectional(chr(c)) in ("R", "AL")])
-        if any(a in rtl or b in rtl for a, b in pairs):
-            raise Unconvertible("kern pairs of right-to-left glyphs")
     sources = []
     for script in scripts:
         for ls in script_systems(gpos, TAGS[script]) or [None]:
@@ -420,6 +418,40 @@ def ensure_tables(f):
     return gpos
 
 
+def right_to_left(tag):
+    """Whether an OpenType script tag is that of a right-to-left script."""
+    return ftunicode.script_horizontal_direction(ftunicode.ot_tag_to_script(tag), "LTR") == "RTL"
+
+
+def split_rtl(f, legacy):
+    """(the legacy pairs to copy into GPOS, the right-to-left scripts that need the
+    'kern' table for the rest). The table holds right-to-left pairs in the order
+    shapers apply to it, so they are left there instead of being copied."""
+    if not legacy: return legacy, []
+    chars = [c for c in f.getBestCmap() if unicodedata.bidirectional(chr(c)) in ("R", "AL")]
+    glyphs = closure(f, chars)
+    ltr = {p: v for p, v in legacy.items() if not (p[0] in glyphs or p[1] in glyphs)}
+    if len(ltr) == len(legacy): return legacy, []
+    scripts = sorted({ftunicode.script(chr(c)) for c in chars})
+    return ltr, [tags for tags in (ftunicode.ot_tags_from_script(s) for s in scripts)
+                 if right_to_left(tags[0])]
+
+
+def keep_table_scripts(gpos, scripts):
+    """Give each script (its OpenType tags) without a record one that does what
+    DFLT did, so that a kern feature added to DFLT does not reach it."""
+    records = gpos.ScriptList.ScriptRecord
+    by_tag = {r.ScriptTag: r.Script for r in records}
+    for tags in scripts:
+        if any(t in by_tag for t in tags): continue
+        sc = ot.Script(); sc.LangSysRecord = []
+        sc.DefaultLangSys = empty_langsys(by_tag["DFLT"].DefaultLangSys)
+        rec = ot.ScriptRecord(); rec.ScriptTag = tags[-1]; rec.Script = sc
+        records.append(rec)
+    records.sort(key=lambda r: r.ScriptTag)
+    gpos.ScriptList.ScriptCount = len(records)
+
+
 def empty_langsys(copy=None):
     ls = ot.LangSys(); ls.LookupOrder = None
     ls.ReqFeatureIndex = copy.ReqFeatureIndex if copy else 0xFFFF
@@ -436,8 +468,12 @@ def variation_substitutions(gpos):
 
 def add_kerning(f, subtables, legacy):
     """Add a kern lookup that every script and language system applies, plus the
-    `legacy` pairs for those that had no GPOS kern feature (they read 'kern')."""
+    `legacy` pairs for those that had no GPOS kern feature (they read 'kern').
+    Where the table has right-to-left pairs, a right-to-left system without a kern
+    feature gets none: it goes on reading the table. Returns how many were copied."""
     gpos = ensure_tables(f)
+    legacy, table_scripts = split_rtl(f, legacy)
+    keep_table_scripts(gpos, table_scripts)
     old = []
     if legacy:
         values = {p: (buildValue({"XAdvance": v}), None) for p, v in legacy.items()}
@@ -446,7 +482,9 @@ def add_kerning(f, subtables, legacy):
     mine = new_lookup(gpos, subtables)
     recs = gpos.FeatureList.FeatureRecord
     systems = [ls for r in gpos.ScriptList.ScriptRecord for ls in langsystems(r.Script)]
-    without = [ls for ls in systems if not has_kern_feature(gpos, ls)]
+    without = [ls for r in gpos.ScriptList.ScriptRecord
+               if not (table_scripts and right_to_left(r.ScriptTag))
+               for ls in langsystems(r.Script) if not has_kern_feature(gpos, ls)]
     subs = variation_substitutions(gpos)
     kerns = [r.Feature for r in recs if r.FeatureTag == "kern"]
     kerns += [s.Feature for s in subs if recs[s.FeatureIndex].FeatureTag == "kern"]
@@ -469,6 +507,7 @@ def add_kerning(f, subtables, legacy):
         for ls in systems:
             ls.FeatureCount = len(ls.FeatureIndex)
     gpos.FeatureList.FeatureCount = len(recs)
+    return len(legacy)
 
 
 def process(path, a):
@@ -553,15 +592,16 @@ def process(path, a):
         print(f"  {held} of {tightened} tightening corrections reduced or dropped: the outlines "
               f"leave no room{' at some master' if 'fvar' in f else ''}")
     if not a.out: return
+    copied = 0
     if corrected:
         glyphs = f.getReverseGlyphMap()
         # one lookup: the first subtable that has the pair wins, so exceptions go first
         subtables = [buildPairPosGlyphsSubtable(exceptions, glyphs)] if exceptions else []
-        add_kerning(f, subtables + [buildPairPosClassesSubtable(pairs, glyphs)], legacy)
+        copied = add_kerning(f, subtables + [buildPairPosClassesSubtable(pairs, glyphs)], legacy)
     os.makedirs(a.out, exist_ok=True)
     f.save(os.path.join(a.out, os.path.basename(path)))
-    if corrected and legacy:
-        print(f"  copied {len(legacy)} pairs of the legacy kern table into GPOS")
+    if copied:
+        print(f"  copied {copied} pairs of the legacy kern table into GPOS")
     print(f"==> even_spacing: {os.path.basename(path)}: {len(pairs) if corrected else 0} class-pair corrections")
 
 

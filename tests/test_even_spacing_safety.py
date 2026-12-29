@@ -336,3 +336,30 @@ def test_an_advance_that_varies_only_in_hvar_is_measured(tmp_path):
     f = TTFont(tmp_path / "h.ttf")
     assert {"wght": 1} in even_spacing.masters(f, "H")
 
+
+# --- right-to-left pairs in the legacy 'kern' table ----------------------------
+
+HEBREW = {"alef": box(40), "bet": box(160)}
+HCMAP = {**{ord(c): c for c in "abcde"}, 0x5D0: "alef", 0x5D1: "bet"}
+RTL_KERN = {("a", "b"): -80, ("alef", "bet"): -70, ("bet", "alef"): -70}
+
+
+@pytest.mark.parametrize("fea", [
+    None,                                                   # no GPOS at all
+    "languagesystem DFLT dflt; languagesystem latn dflt; languagesystem hebr dflt;\n"
+    "feature kern { script latn; pos c c -5; } kern;",
+    "languagesystem DFLT dflt; languagesystem latn dflt;\n"  # no hebr record
+    "feature kern { script latn; pos c c -5; } kern;",
+    "languagesystem latn dflt; languagesystem hebr dflt;\n"
+    "feature cpsp { script hebr; pos alef <0 0 0 0>; } cpsp;",
+])
+def test_right_to_left_kern_pairs_stay_in_effect(tmp_path, fea):
+    fb = make({**LOWER, **HEBREW}, HCMAP, kern=RTL_KERN, fea=fea)
+    r, src, out = run(tmp_path, fb)
+    assert "class-pair corrections" in r.stdout
+    assert kern_of(out, "bd") != 0
+    for text in ("אב", "בא"):
+        assert shaped(out, text) == shaped(src, text), text
+    if shaped(src, "ab") != shaped(src, "ab", kern=False):      # latn reads 'kern'
+        assert shaped(out, "ab") == shaped(src, "ab") == 1120   # copied into GPOS
+    assert shaped(src, "אב") != shaped(src, "אב", kern=False)       # the pair counts
