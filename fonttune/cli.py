@@ -421,7 +421,7 @@ def run(cfg, ns, fonts, out, dry):
         elif step == "feature_cmap":
             tags = feature_tags()
             if tags:
-                args = ["--features", tags]
+                args = ["--features", tags, "--target", cfg["feature_target"]]
                 for sk in ns.feature_skip:
                     args += ["--skip", sk]
                 py("feature_cmap", *args, *ttfs)

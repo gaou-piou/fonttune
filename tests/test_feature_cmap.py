@@ -198,13 +198,13 @@ def differences(before, after, alphabet, longest):
     return [(t, f, a(t, f), b(t, f)) for t in texts for f in FEATURE_SETS if a(t, f) != b(t, f)]
 
 
-def baked_pair(tmp_path, tags, **font):
+def baked_pair(tmp_path, tags, *args, **font):
     """-> (reference with make_features only, the same font after feature_cmap, its run)."""
     a, b = make(tmp_path / "a.ttf", **font), make(tmp_path / "b.ttf", **font)
     for f in (a, b):
-        subprocess.run([sys.executable, "-I", str(MAKE), "--features", tags, f], check=True,
+        subprocess.run([sys.executable, "-I", str(MAKE), "--features", tags, *args, f], check=True,
                        capture_output=True)
-    r = run("--features", tags, b)
+    r = run("--features", tags, *args, b)
     assert r.returncode == 0, r.stderr
     return a, b, r
 
@@ -764,3 +764,47 @@ def test_a_caller_that_matches_the_alternate_still_keeps_the_letter(tmp_path):
     a, b, r = nested_shared(tmp_path, "[a a.ss01]")
     assert cmap_of(b)[0x61] == "a", r.stdout
     assert differences(a, b, "abdo", 4)[:5] == []
+
+
+def arab_without(tmp_path, arab, *args):
+    """arab: the only feature the font's arab script registers. `g` stands for a
+    character every script shares (an asterisk, an arrow)."""
+    fea = f"""
+    languagesystem DFLT dflt;
+    languagesystem latn dflt;
+    feature calt {{ sub b c' by c.calt; }} calt;
+    feature ss01 {{ sub a by a.ss01; sub asterisk by a.sc; }} ss01;
+    {arab}
+    """
+    fonts = {"fea": fea, "names": READER_NAMES + ["asterisk"],
+             "cmap": {**READER_CMAP, 0x2a: "asterisk"}}
+    return baked_pair(tmp_path, "ss01", *args, **fonts)
+
+
+ARABIC = "\u0627"       # not in the font: only says which script the run is
+
+
+def test_a_shared_character_stays_when_a_script_does_not_get_the_bake(tmp_path):
+    """Google Sans: arab registers neither calt nor the ss tags, so its asterisks
+    and arrows must not change."""
+    a, b, r = arab_without(tmp_path, "feature liga { script arab; sub b c by a_b; } liga;")
+    assert cmap_of(b)[0x2a] == "asterisk", r.stdout
+    assert cmap_of(b)[0x61] == "a.ss01"     # a Latin letter is not in Arabic runs
+    assert "* not re-encoded: arab" in r.stdout
+    assert shaper(b)(ARABIC + "*", {}) == shaper(a)(ARABIC + "*", {})
+
+
+def test_a_shared_character_is_encoded_when_every_script_gets_the_bake(tmp_path):
+    """arab registers ss01 itself, so make_features bakes it there too."""
+    a, b, r = arab_without(tmp_path, "feature ss01 { script arab; sub asterisk by a.sc; } ss01;")
+    assert cmap_of(b)[0x2a] == "a.sc", r.stdout
+    assert shaper(b)(ARABIC + "*", {}) == shaper(a)(ARABIC + "*", {})
+
+
+def test_the_carrier_decides_which_scripts_get_the_bake(tmp_path):
+    """--target liga: arab has a liga, so it takes the bake and the asterisk with it."""
+    a, b, r = arab_without(tmp_path, "feature liga { script DFLT; sub b d by a_b; "
+                           "script latn; sub b d by a_b; script arab; sub b c by a_b; } liga;",
+                           "--target", "liga")
+    assert cmap_of(b)[0x2a] == "a.sc", r.stdout + r.stderr
+    assert shaper(b)(ARABIC + "*", {}) == shaper(a)(ARABIC + "*", {})

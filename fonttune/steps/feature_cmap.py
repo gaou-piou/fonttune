@@ -52,6 +52,9 @@ What it leaves alone
     spelled with the alternate only, or giving another glyph in the end):
     encoding it would change the text. These are listed with the features of
     that lookup (optional features never count);
+  * a character in text the bake does not reach: a language system without the
+    carrier feature (--target) gets only the baked tags it registers itself, and
+    a space, digit or arrow is shared by every script of the font;
   * glyphs that are already encoded (a Private Use code, as Inter gives its
     alternates, does not count: the autohinter knows no script for it).
 
@@ -76,7 +79,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import cff_hints  # noqa: E402
 from gsub_alike import Refused, called_by, edits, produced, reaches, subtables  # noqa: E402
 from make_features import SkipRule, all_features, identity, lookups_of  # noqa: E402
-from shapers import DEFAULT, LAST, STAGES, models  # noqa: E402
+from shapers import DEFAULT, LAST, STAGES, models, script_tags  # noqa: E402
 
 # Features no shaper applies unless asked. Everything else (calt, liga, ccmp,
 # locl, the script shaping features) reaches ordinary text, which must not change.
@@ -140,6 +143,16 @@ def runs(gsub, model=DEFAULT):
     return when, tags
 
 
+def language_systems(gsub):
+    """{script tag: [{feature indices} of each of its language systems]}"""
+    out = {}
+    for sr in gsub.ScriptList.ScriptRecord:
+        langs = [sr.Script.DefaultLangSys, *(lr.LangSys for lr in sr.Script.LangSysRecord or [])]
+        out[sr.ScriptTag] = [{*ls.FeatureIndex, getattr(ls, "ReqFeatureIndex", 0xFFFF)} - {0xFFFF, None}
+                             if ls else set() for ls in langs]
+    return out
+
+
 def private_use(code):
     return 0xE000 <= code <= 0xF8FF or code >= 0xF0000
 
@@ -174,7 +187,7 @@ def mark_classes(font):
     return check, keep
 
 
-def plan(font, tags):
+def plan(font, tags, target="calt"):
     """-> (swap {glyph: glyph}, skipped {glyph: why}, complex [lookup index]).
     Teaches the lookups that read a swapped glyph about its alternate, in font."""
     gsub = font["GSUB"].table
@@ -207,7 +220,33 @@ def plan(font, tags):
             outputs.update(g for pairs in t.uvsDict.values() for _, g in pairs if g)
     classes = font["GDEF"].table.GlyphClassDef if "GDEF" in font else None
     marks = {g for g, c in classes.classDefs.items() if c == 3} if classes else set()
-    have = {sr.ScriptTag for sr in gsub.ScriptList.ScriptRecord}
+    systems = language_systems(gsub)
+    have = set(systems)
+    records = gsub.FeatureList.FeatureRecord
+    # make_features bakes into every target record; a font without one gets it everywhere
+    carried = any(r.FeatureTag == target for r in records)
+
+    def unbaked(g, cur, chars):
+        """The scripts whose text would not turn g into cur once the tags are baked:
+        a language system without the target gets only the tags it registers itself."""
+        if not carried:
+            return []
+        out = []
+        for script in sorted(script_tags(chars, have)):
+            for here in systems[script]:
+                if any(records[i].FeatureTag == target for i in here):
+                    continue
+                own = set().union(*(records[i].Feature.LookupListIndex for i in here
+                                    if records[i].FeatureTag in tags))
+                x = g
+                for i in [*first, *chosen]:
+                    if (i in own or i in first) and maps[i] is not None:
+                        x = maps[i].get(x, x)
+                if x != cur:
+                    out.append(script.strip())
+                    break
+        return out
+
     arabic = any(unicodedata.script(chr(c)) == "Arab" for c in font.getBestCmap())
     reached = {}                        # model -> runs(gsub, model)
     variations = getattr(gsub, "FeatureVariations", None)
@@ -275,6 +314,9 @@ def plan(font, tags):
                 raise Refused("GDEF (one of the two is a mark)")
             check_marks(g, cur)
             chars = [chr(c) for c, n in font.getBestCmap().items() if n == g and not private_use(c)]
+            where = unbaked(g, cur, chars)
+            if where:
+                raise Refused(f"{'/'.join(where)} text (the baked features do not reach it)")
             shaping = models(chars, have, arabic)
             for model in shaping:
                 if model not in reached:
@@ -300,6 +342,8 @@ def main():
     ap.add_argument("--features", required=True, help="comma/space separated tags that are baked")
     ap.add_argument("--skip", action="append", default=[], metavar="TAG=REGEX[|WHY]",
                     help="same as make_features.py: leave TAG out of matching fonts")
+    ap.add_argument("--target", default="calt",
+                    help="same as make_features.py: the carrier feature (default: calt)")
     ap.add_argument("--dry-run", action="store_true", help="report only, write nothing")
     ap.add_argument("-o", "--outdir", help="output directory (default: in place)")
     a = ap.parse_args()
@@ -319,7 +363,7 @@ def main():
         if not use:
             print(f"  {short}: none of the baked features is in this font, cmap kept")
             continue
-        swap, skipped, complex_ = plan(font, use)
+        swap, skipped, complex_ = plan(font, use, a.target)
         name = font["name"].getDebugName(16) or font["name"].getDebugName(1)
         cmap = font.getBestCmap()
         chars = {g: [c for c, n in cmap.items() if n == g] for g in swap}

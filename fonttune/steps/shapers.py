@@ -65,6 +65,23 @@ def _model(script, have):
     return ("use", records) if script in _USE else DEFAULT
 
 
+def script_tags(chars, have):
+    """The script tags of `have` whose language systems can shape text containing
+    one of chars: all of them for a character every script shares."""
+    out = set()
+    for c in chars:
+        scripts = unicodedata.script_extension(c)
+        if scripts <= {"Zyyy", "Zinh", "Zzzz"}:
+            return set(have)
+        for script in scripts:
+            tags = list(unicodedata.ot_tags_from_script(script))
+            if script in _INDIC:
+                tags += [t[:-1] + "3" for t in tags if t.endswith("2")]
+            used = [t for t in tags if t in have]
+            out.update(used or [t for t in ("DFLT", "dflt", "latn") if t in have][:1])
+    return out
+
+
 def models(chars, have, arabic):
     """The models text containing one of chars can be shaped by. have: the font's
     script tags; arabic: it encodes Arabic letters."""
