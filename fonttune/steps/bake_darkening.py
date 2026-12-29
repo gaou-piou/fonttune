@@ -402,9 +402,15 @@ def add_ft_calls(r):
     r.lib.FT_Render_Glyph.argtypes = [FT_GlyphSlot, ctypes.c_int]
 
 
+def dropout_control_only(prep):
+    """The prep unhinted fonts carry: scan conversion, the same at every units per em."""
+    ops = set(re.findall(r"^([A-Z]+)\[", "\n".join(prep.program.getAssembly()), re.M))
+    return ops <= {"PUSH", "PUSHB", "PUSHW", "NPUSHB", "NPUSHW", "SCANCTRL", "SCANTYPE"}
+
+
 def has_instructions(font):
     glyf = font["glyf"]
-    return "fpgm" in font or "prep" in font or any(
+    return "fpgm" in font or ("prep" in font and not dropout_control_only(font["prep"])) or any(
         getattr(glyf[name], "program", None) and glyf[name].program.getBytecode() for name in glyf.keys())
 
 
@@ -413,6 +419,8 @@ def drop_instructions(font):
     for name in font["glyf"].keys():
         font["glyf"][name].removeHinting()
     for table in ("fpgm", "prep", "cvt ", "cvar", "hdmx", "LTSH", "VDMX", "TTFA"):
+        if table == "prep" and table in font and dropout_control_only(font[table]):
+            continue
         if table in font:
             del font[table]
 
@@ -426,6 +434,24 @@ def fitting_upm(font):
     return min(TARGET_UPM, int(upm * 32000 / extent)) if extent else TARGET_UPM
 
 
+def unscalable(font):
+    """The tables that hold font units and cannot be rescaled, as a list to name."""
+    found = [tag for tag in ("kerx", "ankr") if tag in font]
+    if "kern" in font and any(not hasattr(t, "kernTable") for t in font["kern"].kernTables):
+        found.append("kern (a subtable format fontTools cannot read)")
+    return found
+
+
+def scale_tracking(font, ratio):
+    """trak holds font units; scale_upem leaves it."""
+    if "trak" not in font:
+        return
+    for data in (font["trak"].horizData, font["trak"].vertData):
+        for entry in data.values():
+            for size in list(entry):
+                entry[size] = round(entry[size] * ratio)
+
+
 def rescaled(path, upm, lowest):
     """-> (the font without instructions at upm units per em, or less where a value would not
     fit 16 bits (GPOS anchors and kerns can reach beyond the glyphs), its units per em);
@@ -434,6 +460,7 @@ def rescaled(path, upm, lowest):
         font = TTFont(path)
         drop_instructions(font)
         try:
+            scale_tracking(font, upm / font["head"].unitsPerEm)      # before scale_upem changes it
             scale_upem(font, upm)
             font.save(io.BytesIO())
         except (struct.error, AssertionError, OverflowError, ValueError):
@@ -469,14 +496,24 @@ def bake_truetype(path, font, ppem, dark, plain, weight, hint_follows):
     if variable and weight:
         return ("a variable TrueType font: no weight can be drawn into it (only darkening switched "
                 "off, with --no-weight), left as it is")
-    if has_instructions(font) and (variable or not hint_follows):
+    if has_instructions(font) and variable:
+        return ("a variable font with TrueType hints, which rescaling would break and no step can "
+                "write again, left as it is")
+    if has_instructions(font) and not hint_follows:
         return ("has TrueType hints, which rescaling would break: turn the hint step on so that it "
                 "is hinted again, left as it is")
+    if names := unscalable(font):
+        return f"cannot rescale {', '.join(names)}, left as it is"
     found = rescaled(path, fitting_upm(font), 2 * upm)
     if not found:
         return "cannot be rescaled (a value would not fit, or a table is broken), left as it is"
     font, new = found
-    line = f"units per em {upm} -> {new}, so FreeType's darkening barely reaches it"
+    line = f"units per em {upm} -> {new}"
+    if new < IMMUNE_UPM:        # strength left: 64 x ppem / units per em of what darkening means to add
+        line += (f": FreeType still darkens it, at about {round(6400 * ppem / new)}% of the usual "
+                 f"strength at {ppem:g} px")
+    else:
+        line += ", so FreeType's darkening barely reaches it"
     if new < TARGET_UPM:
         line += f" (some values are too large for {TARGET_UPM})"
     if not weight:

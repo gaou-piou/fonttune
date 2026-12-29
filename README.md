@@ -150,7 +150,10 @@ unitsPerEm of what was meant: at 14.67 px about half at 2000 units per em, next 
 again. Rescaling drops TrueType instructions, so a font that has them is changed only when the
 hint step follows. Do not enable the package's hinting snippet (`hintconf`) for such a font:
 programs that obey it and programs that do not would draw it differently. A variable TrueType
-font can only have darkening switched off (`none`).
+font can only have darkening switched off (`none`), and only without hints (a `prep` that merely
+sets dropout control is not one). A font with `kerx`, `ankr` or an unreadable `kern` subtable is
+left as it is. One very wide glyph (a logo) can keep the units per em well below 16000: FreeType
+then still darkens the font, and the build log says by about how much.
 
 Subpixel or grayscale antialiasing and the pixel size remain the program's choice. Darkening fades
 out at large sizes and the drawn weight does not, so headings come out bolder than before. CFF2

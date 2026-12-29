@@ -413,7 +413,7 @@ def test_a_curve_that_never_stops_darkening_leaves_the_font_alone(tmp_path):
 
 # --- TrueType: the autofitter darkens them; a large unitsPerEm keeps it from doing so ---------
 
-def make_ttf(path, upm=2000, wide=False, bytecode=False):
+def make_ttf(path, upm=2000, wide=False, bytecode=False, scan_prep=False):
     def glyph(draw):
         pen = TTGlyphPen(None)
         draw(Cu2QuPen(pen, 1.0, reverse_direction=True))
@@ -441,13 +441,14 @@ def make_ttf(path, upm=2000, wide=False, bytecode=False):
     fb.setupNameTable({"familyName": "T", "styleName": "Regular"})
     fb.setupOS2()
     fb.setupPost()
-    if bytecode:
-        from fontTools.ttLib import newTable
-        from fontTools.ttLib.tables.ttProgram import Program
-        prep = newTable("prep")
-        prep.program = Program()
-        prep.program.fromBytecode(bytes([0xB8, 0x01, 0xFF, 0x85]))
-        fb.font["prep"] = prep
+    from fontTools.ttLib import newTable
+    from fontTools.ttLib.tables.ttProgram import Program
+    for tag, code, wanted in (("fpgm", [0xB0, 0x00, 0x2C, 0x2D], bytecode),           # one function
+                              ("prep", [0xB8, 0x01, 0xFF, 0x85], scan_prep)):         # dropout control
+        if wanted:
+            table = fb.font[tag] = newTable(tag)
+            table.program = Program()
+            table.program.fromBytecode(bytes(code))
     fb.font.save(path)
     return path
 
@@ -523,7 +524,7 @@ def test_bytecode_is_only_dropped_when_the_font_is_hinted_again(tmp_path):
     assert r.returncode == 0 and "hint step" in r.stdout and path.read_bytes() == before, r.stdout
     r = run("--ppem", "14.67", "--hint-follows", path)
     font = TTFont(path)
-    assert r.returncode == 0 and font["head"].unitsPerEm == 16000 and "prep" not in font, r.stdout
+    assert r.returncode == 0 and font["head"].unitsPerEm == 16000 and "fpgm" not in font, r.stdout
 
 
 def test_a_glyph_too_wide_for_16000_units_scales_the_font_as_far_as_it_fits(tmp_path):
@@ -555,6 +556,111 @@ def test_darken_refuses_a_truetype_font_darkening_cannot_reach(tmp_path):
     _, copy, _ = baked_ttf(tmp_path)
     r = fonttune_cli("darken", "--ppem", "14.67", copy)
     assert r.returncode == 2 and "baked in" in r.stderr, r.stdout + r.stderr
+
+
+def variable_ttf(path, **kwargs):
+    from fontTools.ttLib import newTable
+    font = TTFont(make_ttf(path, **kwargs))
+    fvar = font["fvar"] = newTable("fvar")
+    fvar.axes, fvar.instances = [], []
+    font.save(path)
+    return path
+
+
+def test_dropout_control_alone_is_not_hinting(tmp_path):
+    """Unhinted fonts carry it (Roboto Flex): it does not depend on the units per em."""
+    for path in (make_ttf(tmp_path / "s.ttf", scan_prep=True), variable_ttf(tmp_path / "v.ttf", scan_prep=True)):
+        r = run("--ppem", "14.67", "--no-weight", path)
+        font = TTFont(path)
+        assert r.returncode == 0 and font["head"].unitsPerEm == 16000 and "prep" in font, r.stdout + r.stderr
+
+
+def test_a_variable_truetype_font_gets_no_weight_and_keeps_its_hints(tmp_path):
+    for name, args, said in (("plain.ttf", [], "no weight"), ("hinted.ttf", ["--no-weight"], "variable")):
+        path = variable_ttf(tmp_path / name, bytecode=bool(args))
+        before = path.read_bytes()
+        r = run("--ppem", "14.67", "--hint-follows", *args, path)
+        assert r.returncode == 0 and said in r.stdout and "left as it is" in r.stdout, r.stdout + r.stderr
+        assert "turn the hint step on" not in r.stdout and path.read_bytes() == before
+
+
+def test_glyph_instructions_count_as_hinting(tmp_path):
+    path = make_ttf(tmp_path / "t.ttf")
+    font = TTFont(path)
+    font["glyf"]["l"].program.fromBytecode(bytes([0xB0, 0x00, 0x2F]))           # MDAP
+    font.save(path)
+    r = run("--ppem", "14.67", path)
+    assert r.returncode == 0 and "hint step" in r.stdout, r.stdout + r.stderr
+
+
+def test_a_kern_table_that_cannot_be_scaled_leaves_the_font_alone(tmp_path):
+    from fontTools.ttLib import newTable
+    from fontTools.ttLib.tables._k_e_r_n import KernTable_format_unkown
+    path = make_ttf(tmp_path / "t.ttf")
+    font = TTFont(path)
+    kern = font["kern"] = newTable("kern")
+    kern.version = 0
+    sub = KernTable_format_unkown(2)
+    sub.data = bytes([0, 0, 0, 14, 2, 1, 0, 0, 0, 0, 0, 0, 0, 0])
+    kern.kernTables = [sub]
+    font.save(path)
+    before = path.read_bytes()
+    r = run("--ppem", "14.67", path)
+    assert r.returncode == 0 and "kern" in r.stdout and "left as it is" in r.stdout, r.stdout + r.stderr
+    assert path.read_bytes() == before
+
+
+def test_tracking_is_scaled_with_the_units(tmp_path):
+    from fontTools.ttLib import newTable
+    from fontTools.ttLib.tables._t_r_a_k import TrackData, TrackTableEntry
+    path = make_ttf(tmp_path / "t.ttf")
+    font = TTFont(path)
+    font["name"].setName("Normal", 256, 3, 1, 0x409)
+    trak = font["trak"] = newTable("trak")
+    trak.version, trak.format, trak.reserved = 1.0, 0, 0
+    trak.horizData = TrackData({0.0: TrackTableEntry({12.0: -40, 24.0: -10}, nameIndex=256)})
+    trak.vertData = TrackData()
+    font.save(path)
+    r = run("--ppem", "14.67", "--no-weight", path)
+    assert r.returncode == 0, r.stderr
+    assert dict(TTFont(path)["trak"].horizData[0.0]) == {12.0: -320, 24.0: -80}
+
+
+@pytest.mark.parametrize("tag", ["kerx", "ankr"])
+def test_apple_positioning_tables_leave_the_font_alone(tmp_path, tag):
+    from fontTools.ttLib.tables.DefaultTable import DefaultTable
+    path = make_ttf(tmp_path / "t.ttf")
+    font = TTFont(path)
+    font[tag] = DefaultTable(tag)
+    font[tag].data = bytes(16)
+    font.save(path)
+    before = path.read_bytes()
+    r = run("--ppem", "14.67", path)
+    assert r.returncode == 0 and tag in r.stdout and path.read_bytes() == before, r.stdout + r.stderr
+
+
+def test_the_log_says_how_much_darkening_is_left(tmp_path):
+    path = make_ttf(tmp_path / "t.ttf", wide=True)
+    font = TTFont(path)
+    font["glyf"]["dash"].coordinates.scale((2.5, 1))             # 12500 units wide: 2.56 x at most
+    font["glyf"]["dash"].recalcBounds(font["glyf"])
+    font.save(path)
+    r = run("--ppem", "14.67", path)
+    upm = TTFont(path)["head"].unitsPerEm
+    assert r.returncode == 0 and upm < 8000, r.stdout + r.stderr
+    assert "barely" not in r.stdout and f"about {round(6400 * 14.67 / upm)}%" in r.stdout, r.stdout
+
+
+def test_cli_hands_the_step_none_and_whether_hinting_follows(tmp_path):
+    hinted = make_ttf(tmp_path / "h.ttf", bytecode=True)
+    r = fonttune_cli("run", "--no-config", "--hint", "natural", "--only", "bake_darkening",
+                     "--bake-darkening", "14.67", "-o", tmp_path / "only", hinted)
+    assert r.returncode == 0 and "hint step" in r.stdout, r.stdout + r.stderr
+    assert (tmp_path / "only" / "h.ttf").read_bytes() == hinted.read_bytes()
+    plain = make_ttf(tmp_path / "p.ttf")
+    r = fonttune_cli("run", "--no-config", "--bake-darkening", "none", "-o", tmp_path / "none", plain)
+    assert r.returncode == 0 and "no weight added" in r.stdout, r.stdout + r.stderr
+    assert box(tmp_path / "none" / "p.ttf", "l") == box(plain, "l")
 
 
 @pytest.mark.skipif(not shutil.which("ttfautohint"), reason="needs ttfautohint")
