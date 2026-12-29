@@ -21,17 +21,19 @@ def families(fonts, style="medium"):
     from fontTools.ttLib import TTFont
 
     from .cli import family
+    from .outlines import faces
     out = set()
     for p in fonts:
-        t = TTFont(p, lazy=True)
-        if style == "medium" and ("fvar" in t or "fpgm" not in t or "prep" not in t):
-            print(f"fonttune: hintconf: {Path(p).name}: "
-                  f"{'variable font' if 'fvar' in t else 'no bytecode'}, left to the autohinter",
-                  file=sys.stderr)
-            continue
-        fam = family(t)
-        if fam:
-            out.add(fam)
+        for label, n in faces(p):
+            t = TTFont(p, lazy=True, fontNumber=n)
+            if style == "medium" and ("fvar" in t or "fpgm" not in t or "prep" not in t):
+                print(f"fonttune: hintconf: {label}: "
+                      f"{'variable font' if 'fvar' in t else 'no bytecode'}, left to the autohinter",
+                      file=sys.stderr)
+                continue
+            fam = family(t)
+            if fam:
+                out.add(fam)
     return sorted(out)
 
 

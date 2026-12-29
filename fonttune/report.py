@@ -9,6 +9,8 @@ import sys
 
 from fontTools.ttLib import TTFont
 
+from .outlines import is_collection
+
 
 def regular(fonts):
     """The upright font whose usWeightClass is closest to 400."""
@@ -58,7 +60,14 @@ def run(cfg, fonts, hs):
         _call("check", "check", [*fonts, *(["--fontbakery"] if cfg["check"] == "fontbakery" else [])])
     if not (cfg.get("xheight") or cfg.get("darken")):
         return
-    reg = regular(fonts)
+    single = [f for f in fonts if not is_collection(f)]
+    if not single:
+        for name in ("xheight", "darken"):
+            if cfg.get(name):
+                print(f"\nfonttune {name}: skipped: it measures a single font, and these are all "
+                      "collections")
+        return
+    reg = regular(single)
     if cfg.get("xheight"):
         # the bytecode runs only when there is one and the desktop hints at medium/full
         mode = "full" if cfg.get("hint") and hs in ("medium", "full") else "slight"

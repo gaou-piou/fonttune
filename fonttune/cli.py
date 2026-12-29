@@ -138,6 +138,7 @@ def facts(fonts):
     from .steps.expose_alts import plan
     trak, gridable, hintable, variable, cff, weights = False, True, True, False, False, False
     truetype, cff2vf, overlaps, pitches = False, False, 0, []
+    fonts = [f for f in fonts if not outlines.is_collection(f)]     # no step edits them
     for f in fonts:
         try:
             t = TTFont(f, lazy=True)
@@ -518,7 +519,7 @@ def run(cfg, ns, fonts, out, dry):
              "config": {k: cfg[k] for k in plan}}, indent=2) + "\n")
     if report.wanted(cfg):
         from .system import hintstyle
-        report.run(cfg, ttfs, hintstyle())
+        report.run(cfg, [*ttfs, *collections], hintstyle())
 
 
 def output_paths(fonts, kinds, out, converting, dry):

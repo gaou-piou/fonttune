@@ -19,6 +19,10 @@ stops if an `X.ttf` is already there. All of this is checked before anything is 
 is named `.otf` is only renamed). A variable CFF2 font cannot be converted: it is left as it
 is, with a line, and `hint` and `pixel_grid` skip it.
 
+Collections (`.ttc`, `.otc`) are copied unchanged: no step edits them. `check` and `hintconf`
+read them face by face; `xheight` and `darken` measure a single font and say so when there is
+none.
+
 Order: weights, trak, otf2ttf, overlaps, alts, feature_cmap, bake_darkening, even_spacing | pixel_grid, hint, features, gasp.
 
 `weights` sets OS/2 usWeightClass of static fonts to the standard scale by their subfamily
