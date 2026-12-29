@@ -255,3 +255,13 @@ def test_masters_of_a_cff2_variable_font(tmp_path):
     fb.setupPost()
     fb.font.save(tmp_path / "v.otf")
     assert even_spacing.masters(TTFont(tmp_path / "v.otf")) == [{"wght": 0.0}, {"wght": 1}]
+
+
+def test_a_script_without_a_default_language_system_keeps_the_legacy_kern(tmp_path):
+    fea = ("languagesystem DFLT dflt; languagesystem latn dflt; languagesystem latn TRK;\n"
+           "feature kern { pos c c -5; } kern;")
+    fb = make(LOWER, kern={("a", "b"): -80}, fea=fea)
+    scripts = {r.ScriptTag: r.Script for r in fb.font["GPOS"].table.ScriptList.ScriptRecord}
+    scripts["latn"].DefaultLangSys = None          # latn text outside TRK reads 'kern'
+    r, src, out = run(tmp_path, fb)
+    assert shaped(out, "ab") == shaped(src, "ab") == 1120

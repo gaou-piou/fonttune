@@ -198,8 +198,9 @@ def existing_kerning(f, scripts):
     legacy pairs to copy into GPOS)."""
     gpos = f["GPOS"].table if "GPOS" in f else None
     hidden = gpos is None or gpos.ScriptList is None or not gpos.ScriptList.ScriptRecord or any(
-        not has_kern_feature(gpos, ls) for r in gpos.ScriptList.ScriptRecord
-        for ls in langsystems(r.Script))
+        r.Script.DefaultLangSys is None
+        or any(not has_kern_feature(gpos, ls) for ls in langsystems(r.Script))
+        for r in gpos.ScriptList.ScriptRecord)
     # a shaper reads 'kern' exactly where GPOS has no kern feature
     pairs = legacy_pairs(f) if hidden and ("kern" in f or "kerx" in f) else {}
     if pairs:
