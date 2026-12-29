@@ -85,7 +85,9 @@ and language system applies. The designer's kerning stays: a glyph pair the font
 accented forms included, gets no correction. A negative correction stops where the full outlines
 of the two glyphs (accents, crossbars, descenders; every master of a variable font) come within
 10 units/1000 em, so a pair that was clear stays clear; the amount itself is measured at the
-default instance. A font that kerns through the legacy `kern` table has those pairs copied into
+default instance. Each glyph is taken at the master where it reaches furthest, and the log counts
+the corrections that had no room (a variable font with very tight masters loses most tightening).
+A font that kerns through the legacy `kern` table has those pairs copied into
 GPOS, because shapers stop reading the table once GPOS has a kern feature (the table stays for
 programs that read only it). A font whose kerning cannot be copied (`kerx`, an unreadable,
 minimum or cross-stream subtable, right-to-left pairs) is left as it is, and the log says why.

@@ -9,8 +9,8 @@ over-credited, and adds a kern lookup moving each pair towards the median gap.
 Accented letters share the correction of their base letter (class kerning), and the
 font's own kerning is kept: a glyph pair it already kerns is left alone. A negative
 correction is limited by the full-height outlines of the two glyphs it applies to (at
-every master of a variable font), so no pair that was clear comes closer than 10
-units/1000 em. Legacy 'kern' table kerning is copied into GPOS where the new feature
+every master of a variable font, each glyph at the master where it reaches furthest),
+so no pair that was clear comes closer than 10 units/1000 em. Legacy 'kern' table kerning is copied into GPOS where the new feature
 would otherwise hide it from shapers.
 
   even_spacing.py [--script latin,greek,cyrillic|all] [--ppem 16] [--report PAIRS]
@@ -227,31 +227,55 @@ def existing_kerning(f, scripts):
     return kern, pairs
 
 
-def masters(f):
-    """Normalized locations at which the outlines of a variable font can be at an
-    extreme: the default and every combination of the axis values its deltas use."""
-    if "fvar" not in f: return [None]
+def store_regions(f, store, indices=None):
+    """{tag: (start, peak, end)} of the regions of an item variation store."""
     tags = [a.axisTag for a in f["fvar"].axes]
-    regions = []                                    # {tag: (start, peak, end)}
+    regions = store.VarRegionList.Region
+    return [{t: (a.StartCoord, a.PeakCoord, a.EndCoord)
+             for t, a in zip(tags, regions[i].VarRegionAxis) if a.PeakCoord}
+            for i in (range(len(regions)) if indices is None else indices)]
+
+
+def glyph_regions(f, name):
+    """The variation regions that can move the outline or the advance of a glyph."""
+    regions = []
     if "gvar" in f:
-        for variations in f["gvar"].variations.values():
-            regions += [v.axes for v in variations]
+        todo, seen = [name], set()
+        while todo:
+            g = todo.pop()
+            if g in seen: continue
+            seen.add(g)
+            regions += [v.axes for v in f["gvar"].variations.get(g, [])]
+            if f["glyf"][g].isComposite(): todo += [c.glyphName for c in f["glyf"][g].components]
     if "CFF2" in f:
         store = getattr(f["CFF2"].cff.topDictIndex[0], "VarStore", None)
-        for r in (store.otVarStore.VarRegionList.Region if store is not None else []):
-            regions.append({t: (a.StartCoord, a.PeakCoord, a.EndCoord)
-                            for t, a in zip(tags, r.VarRegionAxis) if a.PeakCoord})
-    values = {t: {0.0} for t in tags}
-    peaks = {()}
-    for axes in regions:
-        for t, triple in axes.items(): values[t].update(triple)
+        if store is not None: regions += store_regions(f, store.otVarStore)
+    if "HVAR" in f:
+        hvar = f["HVAR"].table
+        m = hvar.AdvWidthMap
+        idx = m.mapping[name] if m else f.getGlyphID(name)
+        if idx != 0xFFFFFFFF:
+            data = hvar.VarStore.VarData[idx >> 16]
+            deltas = data.Item[idx & 0xFFFF]
+            regions += store_regions(f, hvar.VarStore,
+                                     [i for i, d in zip(data.VarRegionIndex, deltas) if d])
+    return regions
+
+
+def masters(f, name):
+    """Normalized locations at which a glyph of a variable font can be at an
+    extreme. Only the axes that move this glyph count: with few of them, every
+    combination of the values its deltas use; with many (the product grows with
+    each axis), the default and its own masters."""
+    if "fvar" not in f: return [None]
+    values, peaks = {}, {()}
+    for axes in glyph_regions(f, name):
+        for t, triple in axes.items(): values.setdefault(t, {0.0}).update(triple)
         peaks.add(tuple(sorted((t, v[1]) for t, v in axes.items())))
     if math.prod(len(v) for v in values.values()) <= 64:
-        locs = [dict(zip(tags, c)) for c in itertools.product(*(sorted(values[t]) for t in tags))]
-    else:       # many axes: the masters themselves and the corners of the design space
-        ends = [sorted({min(values[t]), max(values[t])}) for t in tags]
-        locs = [dict(p) for p in sorted(peaks)] + [dict(zip(tags, c)) for c in itertools.product(*ends)]
-    return locs
+        tags = sorted(values)
+        return [dict(zip(tags, c)) for c in itertools.product(*(sorted(values[t]) for t in tags))]
+    return [dict(p) for p in sorted(peaks)]
 
 
 def extents(gs, name, band):
@@ -261,8 +285,9 @@ def extents(gs, name, band):
     lo, hi = {}, {}
     for (x0, y0), (x1, y1) in pen.segs:
         bottom, top = sorted((y0, y1))
-        for i in range(math.floor(bottom / band), math.floor(top / band) + 1):
-            if y0 == y1:
+        first, last = math.floor(bottom / band), math.floor(top / band)
+        for i in range(first, last + 1):
+            if first == last or y0 == y1:        # the whole segment is in this band
                 xs = (x0, x1)
             else:
                 xs = [x0 + (y - y0) * (x1 - x0) / (y1 - y0)
@@ -282,28 +307,42 @@ class Outlines:
     def __init__(self, f):
         upm = f["head"].unitsPerEm
         self.band, self.clear = upm / 250, upm * CLEARANCE
-        self.sets = [f.getGlyphSet(location=loc, normalized=True) if loc is not None else f.getGlyphSet()
-                     for loc in masters(f)]
-        self.cache = [{} for _ in self.sets]
+        self.font, self.sets, self.cache = f, {}, {}
 
-    def get(self, n, name):
-        if name not in self.cache[n]:
-            self.cache[n][name] = extents(self.sets[n], name, self.band)
-        return self.cache[n][name]
+    def glyphset(self, location):
+        key = None if location is None else tuple(sorted(location.items()))
+        if key not in self.sets:
+            self.sets[key] = (self.font.getGlyphSet() if location is None else
+                              self.font.getGlyphSet(location=location, normalized=True))
+        return self.sets[key]
+
+    def get(self, name):
+        """The extents of a glyph over all its masters: in every band the ink
+        that reaches furthest to each side, whichever master it comes from."""
+        if name not in self.cache:
+            left, right = {}, {}
+            for loc in masters(self.font, name):
+                first, L, R, _, _ = extents(self.glyphset(loc), name, self.band)
+                for i, (x, y) in enumerate(zip(L, R), first):
+                    left[i] = min(left.get(i, math.inf), x)
+                    right[i] = min(right.get(i, math.inf), y)
+            rows = range(min(left), max(left) + 1) if left else range(0)
+            L = [left.get(i, math.inf) for i in rows]
+            R = [right.get(i, math.inf) for i in rows]
+            self.cache[name] = (rows.start, L, R, min(L, default=math.inf), min(R, default=math.inf))
+        return self.cache[name]
 
     def limit(self, left, right, d):
         """`d` (negative) raised so that at no master the pair ends up closer than
         the clearance; a pair already closer than that is not tightened."""
-        low = d
-        for n in range(len(self.sets)):
-            a0, _, aR, _, amin = self.get(n, left)
-            b0, bL, _, bmin, _ = self.get(n, right)
-            if amin + bmin + low >= self.clear: continue
-            start, end = max(a0, b0), min(a0 + len(aR), b0 + len(bL))
-            if start >= end: continue
-            dist = min(map(operator.add, aR[start - a0:end - a0], bL[start - b0:end - b0]))
-            if dist + low < self.clear: low = min(0, self.clear - dist)
-        return d if low == d else math.ceil(low)
+        a0, _, aR, _, amin = self.get(left)
+        b0, bL, _, bmin, _ = self.get(right)
+        if amin + bmin + d >= self.clear: return d
+        start, end = max(a0, b0), min(a0 + len(aR), b0 + len(bL))
+        if start >= end: return d
+        dist = min(map(operator.add, aR[start - a0:end - a0], bL[start - b0:end - b0]))
+        if dist + d >= self.clear: return d
+        return math.ceil(min(0, self.clear - dist))
 
 
 def raw_gaps(prof, depth, top, kern, cmap):
@@ -480,7 +519,7 @@ def process(path, a):
                 if keep: ms[side][b] = keep
         memside.append(ms)
     pairs = {}; exceptions = {}; before, after = [], []
-    outlines = Outlines(f); corrected = 0
+    outlines = Outlines(f); corrected = tightened = held = 0
     for (prof, top), mem, (ml, mr) in zip(blocks, members, memside):
         g = raw_gaps(prof, depth, top, kern, cmap)
         gap = {k: v[0] + v[1] for k, v in g.items()}
@@ -499,6 +538,8 @@ def process(path, a):
                         if any(kern(g1, g2)): v = 0
                         elif d < 0: v = outlines.limit(g1, g2, d)
                         else: v = d
+                        if d < 0 and not any(kern(g1, g2)):
+                            tightened += 1; held += v != d
                         if v != d: exceptions[g1, g2] = (buildValue({"XAdvance": v}), None)
                         corrected += bool(v)
                         if (g1, g2) == (cmap[l], cmap[r]): shown = v
@@ -508,6 +549,9 @@ def process(path, a):
     if a.stats and before:
         print(f"  gap spread (std, units/1000): {statistics.pstdev(before)/sc:.1f} -> "
               f"{statistics.pstdev(after)/sc:.1f}   ({len(pairs)} class pairs)")
+    if held:
+        print(f"  {held} of {tightened} tightening corrections reduced or dropped: the outlines "
+              f"leave no room{' at some master' if 'fvar' in f else ''}")
     if not a.out: return
     if corrected:
         glyphs = f.getReverseGlyphMap()

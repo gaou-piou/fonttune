@@ -259,7 +259,8 @@ def test_masters_of_a_cff2_variable_font(tmp_path):
     fb.setupOS2()
     fb.setupPost()
     fb.font.save(tmp_path / "v.otf")
-    assert even_spacing.masters(TTFont(tmp_path / "v.otf")) == [{"wght": 0.0}, {"wght": 1}]
+    assert even_spacing.masters(TTFont(tmp_path / "v.otf"), ".notdef") == [
+        {"wght": 0.0}, {"wght": 1}]
 
 
 def test_a_script_without_a_default_language_system_keeps_the_legacy_kern(tmp_path):
@@ -270,4 +271,68 @@ def test_a_script_without_a_default_language_system_keeps_the_legacy_kern(tmp_pa
     scripts["latn"].DefaultLangSys = None          # latn text outside TRK reads 'kern'
     r, src, out = run(tmp_path, fb)
     assert shaped(out, "ab") == shaped(src, "ab") == 1120
+
+
+# --- many axes ---------------------------------------------------------------
+
+AXES = [f"AX{i:02d}" for i in range(13)]
+
+
+def many_axes():
+    """13 axes, as in Roboto Flex. Every glyph has a master per axis that changes
+    nothing; H also grows sideways at one master between two axes, and Hacute is
+    a composite that only varies through its component."""
+    fb = make(VAR)
+    order = fb.font.getGlyphOrder()
+    pen = TTGlyphPen(dict.fromkeys(order))
+    pen.addComponent("H", (1, 0, 0, 1, 0, 0))
+    fb.setupGlyphOrder([*order, "Hacute"])
+    fb.font["glyf"]["Hacute"] = pen.glyph()
+    fb.font["hmtx"]["Hacute"] = fb.font["hmtx"]["H"]
+    fb.setupCharacterMap({**{ord(c): c for c in VAR}, 0x124: "Hacute"})
+    fb.setupFvar([(t, 0, 0, 1, t) for t in AXES], [])
+    still = [TupleVariation({t: (0, 1, 1)}, [(0, 0)] * 8) for t in AXES]
+    d = [(-170 if x < 300 else 170, 0) for c in VAR["H"] for x, _ in c]
+    both = TupleVariation({"AX03": (0, 1, 1), "AX07": (0, 1, 1)}, d + [(0, 0)] * 4)
+    fb.setupGvar({n: still + ([both] if n == "H" else []) for n in VAR})
+    return fb
+
+
+def test_many_axes_are_measured_at_a_bounded_number_of_locations(tmp_path, monkeypatch):
+    many_axes().font.save(tmp_path / "m.ttf")
+    f = TTFont(tmp_path / "m.ttf")
+    asked, real = [], f.getGlyphSet
+    monkeypatch.setattr(f, "getGlyphSet", lambda *a, **k: asked.append(k) or real(*a, **k))
+    outlines = even_spacing.Outlines(f)
+    for a in ("H", "I", "O", "Hacute"):
+        for b in ("H", "I", "O", "Hacute"):
+            outlines.limit(a, b, -200)
+    assert len(asked) <= 20                     # 13 axis masters, the shared one, default
+
+
+def test_many_axes_keep_every_master_clear(tmp_path):
+    r, src, out = run(tmp_path, many_axes())
+    assert "corrections" in r.stdout
+    for loc in ({}, {"AX03": 1, "AX07": 1}):
+        for a in "HIOĤ":
+            for b in "HIOĤ":
+                assert distance(out, a + b, loc) >= min(distance(src, a + b, loc), 10), (a + b, loc)
+
+
+def test_an_advance_that_varies_only_in_hvar_is_measured(tmp_path):
+    from fontTools.ttLib.tables import otTables as ot
+    from fontTools.varLib import builder
+    fb = make(VAR)
+    fb.setupFvar([("wght", 400, 400, 900, "Weight")], [])
+    fb.setupGvar({})
+    store = builder.buildVarStore(
+        builder.buildVarRegionList([{"wght": (0, 1, 1)}], ["wght"]),
+        [builder.buildVarData([0], [[0], [-100], [0], [0]], optimize=False)])
+    fb.font["HVAR"] = newTable("HVAR")
+    fb.font["HVAR"].table = t = ot.HVAR()
+    t.Version, t.VarStore = 0x00010000, store
+    t.AdvWidthMap = t.LsbMap = t.RsbMap = None
+    fb.font.save(tmp_path / "h.ttf")
+    f = TTFont(tmp_path / "h.ttf")
+    assert {"wght": 1} in even_spacing.masters(f, "H")
 
