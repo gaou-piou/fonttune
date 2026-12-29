@@ -49,6 +49,10 @@ import math
 import os
 import sys
 
+from fontTools.cffLib.specializer import (commandsToProgram, generalizeCommands,
+                                          programToCommands, specializeCommands)
+from fontTools.misc.psCharStrings import T2OutlineExtractor
+from fontTools.pens.recordingPen import RecordingPen
 from fontTools.ttLib import TTFont
 from fontTools.varLib.instancer import OverlapMode, instantiateVariableFont
 
@@ -133,6 +137,80 @@ def clamp_pins(path, pins, prog="statics"):
     return clamped
 
 
+MOVETO_ARGS = {"rmoveto": 2, "hmoveto": 1, "vmoveto": 1}
+
+
+def point_masks(charstring):
+    """-> ({segment end: hint mask}, {segment start: hint mask}) of a desubroutinized
+    charstring with hint substitutions."""
+    ends, starts, current, at = {}, {}, [None], [(0, 0)]
+
+    class Extractor(T2OutlineExtractor):
+        def op_hintmask(self, index):
+            current[0], index = super().op_hintmask(index)
+            return current[0], index
+
+    class Pen(RecordingPen):
+        def _keep(self, *points):
+            x, y = points[-1]
+            start, at[0] = at[0], (round(x), round(y))
+            if current[0]:
+                ends.setdefault(at[0], current[0])
+                starts.setdefault(start, current[0])
+
+        moveTo = lineTo = curveTo = _keep
+
+    private = charstring.private
+    extractor = Extractor(Pen(), getattr(private, "Subrs", []), charstring.globalSubrs,
+                          private.nominalWidthX, private.defaultWidthX)
+    extractor.execute(charstring)
+    return ends, starts
+
+
+def with_hints(old, new):
+    """new's outline with old's stem hints and hint substitutions (both desubroutinized).
+
+    Merging overlaps only removes edges, so every stem still is where it was. A point takes
+    the mask it had; one created at an intersection takes that of the segment that started
+    where its own starts, or keeps the one in force."""
+    ends, starts = point_masks(old)
+    program = old.program
+    start = next(i for i, t in enumerate(program) if t in MOVETO_ARGS)
+    head = program[:start - MOVETO_ARGS[program[start]]]      # width, stems, first mask
+    current = head[-1] if len(head) > 1 and head[-2] == "hintmask" else None
+    out, run, x, y = list(head), [], 0, 0
+    for op, args in generalizeCommands(programToCommands(new.program)):
+        if op in ("", "endchar"):       # the width is in head
+            continue
+        points = args if op == "rrcurveto" else args[-2:]
+        before = (round(x), round(y))
+        x, y = x + sum(points[0::2]), y + sum(points[1::2])
+        mask = ends.get((round(x), round(y))) or starts.get(before) or current
+        if mask != current:
+            out += commandsToProgram(specializeCommands(run, generalizeFirst=False))
+            out += ["hintmask", mask]
+            run, current = [], mask
+        run.append((op, args))
+    return out + commandsToProgram(specializeCommands(run, generalizeFirst=False)) + ["endchar"]
+
+
+def remove_cff_overlaps(font):
+    """Merge the overlapping contours of a static CFF font and keep its hinting.
+
+    removeOverlaps drops the blue zones and stem widths by default, and redraws each glyph
+    it merges without hints: FreeType then no longer aligns them."""
+    from fontTools.ttLib.removeOverlaps import removeOverlaps
+    cff = font["CFF "].cff
+    cff.desubroutinize()
+    strings = cff.topDictIndex[0].CharStrings
+    before = {name: strings[name] for name in font.getGlyphOrder()}
+    removeOverlaps(font, removeHinting=False)
+    for name, old in before.items():
+        if strings[name] is not old:
+            old.decompile()
+            strings[name].program = with_hints(old, strings[name])
+
+
 def make_static(path, outdir, family, suffix, weight, cut, pins):
     """pins: already clamped by clamp_pins()."""
     font = TTFont(path)
@@ -159,8 +237,12 @@ def make_static(path, outdir, family, suffix, weight, cut, pins):
     # oversampling: slower and slightly different coverage at the joins.
     # a CFF2 source gives a static CFF font: CFF2 is the variable-font form, which
     # ttfautohint and much else cannot read in a static
-    font = instantiateVariableFont(font, limits, updateFontNames=False,
-                                   overlap=OverlapMode.REMOVE, downgradeCFF2="CFF2" in font)
+    cff2 = "CFF2" in font
+    font = instantiateVariableFont(
+        font, limits, updateFontNames=False, downgradeCFF2=cff2,
+        overlap=OverlapMode.KEEP_AND_DONT_SET_FLAGS if cff2 else OverlapMode.REMOVE)
+    if cff2:
+        remove_cff_overlaps(font)
     if "STAT" in font:
         # a static font does not need STAT (and `trak = "stat"` adds one)
         del font["STAT"]

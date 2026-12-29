@@ -314,3 +314,79 @@ def test_cff2_source_gives_cff_statics_named_otf(tmp_path):
     assert r.returncode == 0, r.stderr
     with TTFont(tmp_path / "t" / "CantWide-Bold.ttf") as t:
         assert "glyf" in t
+
+
+def hinted_cff2(path):
+    """A CFF2 variable font with blue zones: 'o' is two overlapping boxes with stem hints and
+    a hint substitution between them, 'x' a box that overlaps nothing."""
+    from fontTools.fontBuilder import FontBuilder
+    from fontTools.misc.psCharStrings import T2CharString
+
+    stems = [0, 50, 400, 50, "hstemhm", 0, 50, "hintmask"]
+    box = [300, 0, 0, 500, -300, 0, "rlineto"]
+    programs = {
+        ".notdef": [],
+        "o": [*stems, b"\xe0", 0, 0, "rmoveto", *box,
+              "hintmask", b"\xa0", 200, -500, "rmoveto", *box],
+        "x": [*stems, b"\xe0", 0, 0, "rmoveto", *box],
+    }
+    order = list(programs)
+    fb = FontBuilder(1000, isTTF=False)
+    fb.setupGlyphOrder(order)
+    fb.setupCharacterMap({ord(g): g for g in order[1:]})
+    fb.setupHorizontalMetrics({g: (600, 0) for g in order})
+    fb.setupHorizontalHeader(ascent=800, descent=-200)
+    fb.setupNameTable({"familyName": "Var", "styleName": "Regular"})
+    fb.setupOS2()
+    fb.setupPost()
+    fb.setupFvar([("wght", 100, 400, 900, "Weight")], [])
+    fb.setupCFF2({g: T2CharString(program=p) for g, p in programs.items()},
+                 fdArrayList=[{"BlueValues": [-10, 0, 500, 510], "StdVW": 80}],
+                 regions=[{"wght": (0, 1, 1)}])
+    fb.save(str(path))
+    return path
+
+
+def test_cff2_static_keeps_its_hinting_through_overlap_removal(tmp_path):
+    from fontTools.pens.recordingPen import RecordingPen
+    from fontTools.ttLib import TTFont
+    vf = hinted_cff2(tmp_path / "v.otf")
+    cut(tmp_path, vf, "--weights", "400")
+    font = TTFont(tmp_path / "out" / "T-Regular.otf")
+    top = font["CFF "].cff.topDictIndex[0]
+    assert top.Private.BlueValues == [-10, 0, 500, 510] and top.Private.StdVW == 80
+    o, x = (top.CharStrings[g] for g in "ox")
+    pen = RecordingPen()
+    o.draw(pen)
+    x.decompile()
+    assert [op for op, _ in pen.value].count("moveTo") == 1        # the boxes are merged
+    program = o.program
+    assert program[:8] == [0, 50, 400, 50, "hstemhm", 0, 50, "hintmask"], program
+    masks = [program[i + 1] for i, t in enumerate(program) if t == "hintmask"]
+    assert masks[:2] == [b"\xe0", b"\xa0"], program
+    assert "hintmask" in x.program and "hstemhm" in x.program
+    xs, ys = zip(*(p for _, pts in pen.value for p in pts))
+    assert (min(xs), max(xs), min(ys), max(ys)) == (0, 500, 0, 500)
+
+
+def test_cff2_static_is_hinted_like_the_instance(tmp_path):
+    """Cantarell: nearly every glyph overlaps; under hintslight each must stay as tall as the
+    same instance with its overlaps and hints untouched."""
+    vf = Path("/usr/share/fonts/cantarell/Cantarell-VF.otf")
+    if not vf.is_file():
+        pytest.skip("needs Cantarell VF (CFF2)")
+    from fontTools.ttLib import TTFont
+    from fontTools.varLib.instancer import OverlapMode, instantiateVariableFont
+    sys.path.insert(0, str(BIN.parent.parent))
+    from fonttune.ftrender import Renderer
+    cut(tmp_path, vf, "--weights", "700")
+    kept = tmp_path / "kept.otf"
+    instantiateVariableFont(TTFont(vf), {"wght": 700}, overlap=OverlapMode.KEEP_AND_DONT_SET_FLAGS,
+                            downgradeCFF2=True).save(kept)
+    static = tmp_path / "out" / "T-Bold.otf"
+    chars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+    with Renderer() as rr:
+        off = [(c, ppem) for ppem in (11, 13, 15, 18) for c in chars
+               if any(abs(a - b) > 1 / 8 for a, b in
+                      zip(rr.extent(str(static), ppem, c), rr.extent(str(kept), ppem, c)))]
+    assert not off, off
