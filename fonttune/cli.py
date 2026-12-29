@@ -21,7 +21,7 @@ import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from . import __version__
+from . import __version__, outlines
 from .system import auto_ppem, auto_pt, usage_pt, usage_sizes
 
 STEPS_DIR = Path(__file__).resolve().parent / "steps"
@@ -137,7 +137,7 @@ def facts(fonts):
     from .steps.fix_weights import target
     from .steps.expose_alts import plan
     trak, gridable, hintable, variable, cff, weights = False, True, True, False, False, False
-    overlaps, pitches = 0, []
+    truetype, cff2vf, overlaps, pitches = False, False, 0, []
     for f in fonts:
         try:
             t = TTFont(f, lazy=True)
@@ -145,9 +145,12 @@ def facts(fonts):
             continue
         trak |= "trak" in t
         pitches.append("post" in t and bool(t["post"].isFixedPitch))
-        outlines = "glyf" in t or "CFF " in t
+        drawn = "glyf" in t or "CFF " in t or "CFF2" in t
         variable |= "fvar" in t
-        cff |= "CFF " in t or "CFF2" in t
+        k = outlines.kind(f)
+        cff |= k in outlines.CONVERTIBLE
+        cff2vf |= k == "cff2-variable"
+        truetype |= k == "truetype"
         if "glyf" in t and "fvar" not in t:
             from .check import overlap_glyphs
             try:
@@ -158,9 +161,9 @@ def facts(fonts):
         weights |= bool(w and w[1] != w[2])
         # ttfautohint hints a variable font at its default instance only: with
         # bytecode on, other weights are distorted (Inter wght 100: +64% ink at 13 px)
-        if not outlines or "fvar" in t:
+        if not drawn or "fvar" in t:
             hintable = False
-        if "fvar" in t or not outlines:
+        if "fvar" in t or not drawn:
             gridable = False
     try:
         alts = [k for _, k in plan([TTFont(f) for f in fonts])[1]]
@@ -172,7 +175,8 @@ def facts(fonts):
     except ImportError:
         ft = False
     return {"trak": trak, "trak_usage": trak_usage(fonts) if trak else [], "gridable": gridable,
-            "hintable": hintable, "variable": variable, "cff": cff, "overlaps": overlaps, "weights": weights, "mono": bool(pitches) and all(pitches), "alts": alts, "freetype": ft,
+            "hintable": hintable, "variable": variable, "cff": cff, "truetype": truetype,
+            "cff2vf": cff2vf, "overlaps": overlaps, "weights": weights, "mono": bool(pitches) and all(pitches), "alts": alts, "freetype": ft,
             "fontbakery": bool(shutil.which("fontbakery")),
             "slight_xheight": slight_xheight(fonts) if ft else None}
 
@@ -342,10 +346,16 @@ def run(cfg, ns, fonts, out, dry):
         die("--in-place needs all fonts in one directory (run once per directory)")
     plan = [k for k in STEP_KEYS if active(cfg, k)
             and (not ns.only or k in ns.only) and k not in ns.skip]
-    if "hint" in plan and "otf2ttf" not in plan and "otf2ttf" not in ns.skip \
-            and any(str(f).lower().endswith(".otf") for f in fonts):
-        plan.insert(plan.index("hint"), "otf2ttf")
+    kinds = {Path(f): outlines.kind(f) for f in fonts}
+    convertible = any(k in outlines.CONVERTIBLE for k in kinds.values())
+    if "hint" in plan and "otf2ttf" not in plan and "otf2ttf" not in ns.skip and convertible:
+        plan = [k for k in STEP_KEYS if k in plan or k == "otf2ttf"]  # in its place, not last
         note("hint needs TrueType outlines: otf2ttf added")
+    truetype = "truetype" in kinds.values() or ("otf2ttf" in plan and convertible)
+    if "pixel_grid" in plan and not truetype:
+        plan.remove("pixel_grid")
+        note("pixel_grid needs TrueType fonts (enable otf2ttf); skipped")
+    targets = output_paths(fonts, kinds, None if ns.in_place else out, "otf2ttf" in plan, dry)
     print("fonttune", __version__, "plan:", ", ".join(plan) or "(copy only)")
     from . import report
     if report.wanted(cfg):
@@ -362,10 +372,22 @@ def run(cfg, ns, fonts, out, dry):
             dst = out / Path(f).name
             shutil.copy2(f, dst)
             work.append(dst)
-    ttfs = [w for w in work if w.suffix.lower() in (".ttf", ".otf")]
-    for w in work:
-        if w.suffix.lower() in (".ttc", ".otc"):
-            note(f"{w.name}: copied unchanged, no step edits collections")
+    final = dict(zip(work, targets))
+    collections = [w for w in work if w.suffix.lower() in (".ttc", ".otc") or outlines.is_collection(w)]
+    ttfs = [w for w in work if w.suffix.lower() in (".ttf", ".otf") and w not in collections]
+    for w in collections:
+        note(f"{w.name}: copied unchanged, no step edits collections")
+
+    def truetype_of(files, step):
+        """The TrueType fonts among files, with a line about the others."""
+        keep = []
+        for w in files:
+            k = outlines.kind(w)
+            if k in ("truetype", "unreadable"):      # an unreadable font fails the step loudly
+                keep.append(w)
+            else:
+                note(f"{step}: {w.name}: not a TrueType font ({k}); left as it is")
+        return keep
     jobs = ns.jobs or os.cpu_count() or 1
     workdir = ttfs[0].parent if ttfs else Path(".")
 
@@ -410,12 +432,22 @@ def run(cfg, ns, fonts, out, dry):
             else:
                 py("strip_trak", *(["--bake", t] if t != "strip" else []), *ttfs)
         elif step == "otf2ttf":
-            todo = [w for w in ttfs if w.suffix.lower() == ".otf"]
+            found = {w: outlines.kind(w) for w in ttfs}
+            todo = [w for w in ttfs if found[w] in outlines.CONVERTIBLE]
             pmap("otf2ttf", jobs, [["--post-format", "2.0", "--max-error", "1.0",
-                                    "--overwrite", "-o", w.with_suffix(".ttf"), w] for w in todo])
-            for w in todo:
-                w.unlink()
-            ttfs = [w.with_suffix(".ttf") if w.suffix.lower() == ".otf" else w for w in ttfs]
+                                    "--overwrite", "-o", final[w], w] for w in todo])
+            for w in ttfs:
+                if found[w] == "cff2-variable":
+                    note(f"otf2ttf: {w.name}: variable CFF2 outlines cannot be converted to "
+                         "TrueType; left as it is")
+                if final[w] == w:
+                    continue
+                if w in todo:
+                    w.unlink()
+                else:                               # TrueType under an .otf name
+                    w.replace(final[w])
+                    note(f"otf2ttf: {w.name} already has TrueType outlines: renamed to {final[w].name}")
+            ttfs = [final[w] for w in ttfs]
         elif step == "overlaps":
             py("remove_overlaps", *(["--hint-follows"] if "hint" in plan else []), *ttfs)
         elif step == "feature_cmap":
@@ -442,15 +474,12 @@ def run(cfg, ns, fonts, out, dry):
             pmap("even_spacing", jobs, [[*args, "-o", d, w] for w in ttfs])
             merge_back(d)
         elif step == "pixel_grid":
-            grid = [w for w in ttfs if w.suffix.lower() == ".ttf"]
-            if not grid:
-                note("pixel_grid needs TrueType fonts (enable otf2ttf); skipped")
-                continue
+            grid = truetype_of(ttfs, "pixel_grid")
             d = step_dir("grid")
             pmap("pixel_grid", jobs, [["--ppem", cfg["pixel_grid"], "-o", d, w] for w in grid])
             merge_back(d)
         elif step == "hint":
-            hinted = [w for w in ttfs if w.suffix.lower() == ".ttf"]
+            hinted = truetype_of(ttfs, "hint")
             from fontTools.ttLib import TTFont
             vf = [w for w in hinted if "fvar" in TTFont(w, lazy=True)]
             if vf:
@@ -490,6 +519,33 @@ def run(cfg, ns, fonts, out, dry):
     if report.wanted(cfg):
         from .system import hintstyle
         report.run(cfg, ttfs, hintstyle())
+
+
+def output_paths(fonts, kinds, out, converting, dry):
+    """Where each input's result goes (the otf2ttf step turns an .otf into a .ttf), after
+    checking, before anything is written, that no font would be lost."""
+    finals = []
+    for f in map(Path, fonts):
+        dst = f if out is None else Path(out) / f.name
+        if converting and f.suffix.lower() == ".otf" and kinds[f] in (*outlines.CONVERTIBLE, "truetype"):
+            dst = dst.with_suffix(".ttf")
+        finals.append(dst)
+    seen = set()
+    for dst in finals:
+        if dst.name in seen:
+            die(f"two input fonts would both be written to {dst.name}; build them into separate "
+                "directories")
+        seen.add(dst.name)
+    for f, dst in zip(map(Path, fonts), finals):
+        if out is None:
+            if dst != f and dst.exists():
+                die(f"{dst} already exists: converting {f.name} would overwrite it")
+            continue
+        for written in (Path(out) / f.name, dst):
+            if written.exists() and any(os.path.samefile(written, g) for g in fonts):
+                die(f"-o {out} would overwrite the input {written}; choose another directory or "
+                    "use --in-place")
+    return finals
 
 
 def parse_steps(v):

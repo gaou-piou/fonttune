@@ -139,8 +139,12 @@ def ask_config(cfg, facts, skip=()):
     cfg = dict(cfg)
     ask = lambda k: k not in skip  # noqa: E731
     skipped = lambda k, why: print(f"\n[{k}] skipped: {why}")  # noqa: E731
-    if not facts.get("cff", True) and ask("otf2ttf"):
-        skipped("otf2ttf", "the fonts are already TrueType")
+    cff = facts.get("cff", True)               # fonts that otf2ttf would convert
+    some_truetype = facts.get("truetype", not cff)
+    convert_text = ""
+    if not cff and ask("otf2ttf"):
+        skipped("otf2ttf", "variable CFF2 outlines cannot be converted to TrueType"
+                if facts.get("cff2vf") else "the fonts are already TrueType")
     elif ask("otf2ttf"):
         cfg["otf2ttf"] = yesno("otf2ttf", (
             "Convert the CFF (PostScript) outlines to TrueType?"
@@ -149,8 +153,9 @@ def ask_config(cfg, facts, skip=()):
             "sends CFF fonts through Adobe's CFF hinter and TrueType fonts through its light "
             "autohinter, the one most of the desktop's fonts already use, so converted fonts "
             "match the rest of the UI in weight and sharpness."
-            "\n\nThe hint and pixel_grid steps need TrueType: say no here and they are "
-            "skipped. Cost: slightly bigger files."), cfg["otf2ttf"])
+            "\n\nThe hint and pixel_grid steps need TrueType: choosing a hint preset turns "
+            "the conversion on, choosing a pixel grid asks for it again. Cost: slightly bigger "
+            "files."), cfg["otf2ttf"])
     if not facts.get("overlaps", 0) and ask("overlaps"):
         skipped("overlaps", "no static TrueType font has glyphs flagged as overlapping")
         cfg["overlaps"] = False
@@ -210,8 +215,14 @@ def ask_config(cfg, facts, skip=()):
         print("\n[pixel_grid] skipped: needs static fonts and the input is variable "
               "(choose the static variant to get the pixel grid)")
         cfg["pixel_grid"] = ""  # a profile default would only hide even_spacing
+    # hint, once decided, converts CFF fonts too
+    converts = cfg["otf2ttf"] or (bool(cfg["hint"]) and not ask("hint"))
     if cfg["even_spacing"] and "even_spacing" in skip and ask("pixel_grid"):
         print("\n[pixel_grid] skipped: even_spacing is set and the two exclude each other")
+    elif facts["gridable"] and ask("pixel_grid") and cff and not (some_truetype or converts) \
+            and not ask("otf2ttf"):
+        skipped("pixel_grid", "needs TrueType fonts, and otf2ttf is off")
+        cfg["pixel_grid"] = ""
     elif facts["gridable"] and ask("pixel_grid"):
         cur = str(cfg["pixel_grid"] or "off")
         g = choice("pixel_grid", (
@@ -234,6 +245,22 @@ def ask_config(cfg, facts, skip=()):
         cfg["pixel_grid"] = {"off": ""}.get(g, g)
         if g == "custom":
             cfg["pixel_grid"] = number("pixel_grid", "ppem")
+        if cfg["pixel_grid"] and cff and not converts and ask("otf2ttf"):
+            cfg["otf2ttf"] = yesno("otf2ttf", (
+                "The pixel grid needs TrueType outlines: convert the CFF fonts (otf2ttf)?"
+                "\n\nWith no, the CFF fonts get no pixel grid."), True)
+            if not cfg["otf2ttf"] and not some_truetype:
+                skipped("pixel_grid", "needs TrueType fonts, and otf2ttf is off")
+                cfg["pixel_grid"] = ""
+
+    def no_grid():
+        """Drop a grid no font can take, before it decides anything else."""
+        if cfg["pixel_grid"] and cff and not (some_truetype or cfg["otf2ttf"] or cfg["hint"]):
+            skipped("pixel_grid", "needs TrueType fonts, and otf2ttf is off")
+            cfg["pixel_grid"] = ""
+
+    if not ask("hint"):
+        no_grid()
     if facts.get("mono") and ask("even_spacing"):
         skipped("even_spacing", "monospace fonts: kerning between pairs would break the columns")
         cfg["even_spacing"] = ""
@@ -312,7 +339,11 @@ def ask_config(cfg, facts, skip=()):
     elif offer and not hint_asked:   # variable or unhintable fonts: hintnone is still possible
         cfg["nohint"] = yesno("nohint", _nohint_text(facts.get("slight_xheight")),
                               bool(cfg["nohint"]))
-    truetype = not facts.get("cff", True) or cfg["otf2ttf"] or cfg["hint"]
+    if cff and cfg["hint"] and not cfg["otf2ttf"] and ask("otf2ttf"):
+        print("\n[otf2ttf] on: hint needs TrueType outlines")
+        cfg["otf2ttf"] = True
+    no_grid()
+    truetype = not cff or cfg["otf2ttf"] or cfg["hint"]
     if not facts.get("freetype", True) and ask("bake_darkening"):
         skipped("bake_darkening", "measuring needs python-freetype-py (install it and ask again)")
         cfg["bake_darkening"] = ""

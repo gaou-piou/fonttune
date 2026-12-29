@@ -24,7 +24,9 @@ import shutil
 import subprocess
 import sys
 
-from fontTools.ttLib import TTCollection, TTFont
+from fontTools.ttLib import TTFont
+
+from .outlines import faces
 
 OVERLAP_SIMPLE = 0x40       # glyf flag on the first point
 OVERLAP_COMPOUND = 0x0400   # component flag
@@ -105,15 +107,6 @@ def check_font(f):
     if "name" not in f or not family(f["name"]):
         warn.append(("names", "no family name (nameID 16 or 1)"))
     return warn
-
-
-def faces(path):
-    """-> [(label, number)] for a font file or a collection."""
-    with open(path, "rb") as fh:
-        if fh.read(4) != b"ttcf":
-            return [(os.path.basename(path), 0)]
-    with TTCollection(path, lazy=True) as c:
-        return [(f"{os.path.basename(path)}#{i}", i) for i in range(len(c.fonts))]
 
 
 def main(argv=None):

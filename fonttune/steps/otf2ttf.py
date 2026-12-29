@@ -44,8 +44,8 @@ def update_hmtx(ttFont, glyf):
 
 
 def otf_to_ttf(ttFont, post_format=POST_FORMAT, **kwargs):
-    assert ttFont.sfntVersion == "OTTO"
-    assert "CFF " in ttFont
+    source = "CFF " if "CFF " in ttFont else "CFF2"
+    assert source in ttFont and "fvar" not in ttFont
 
     glyphOrder = ttFont.getGlyphOrder()
 
@@ -53,7 +53,9 @@ def otf_to_ttf(ttFont, post_format=POST_FORMAT, **kwargs):
     ttFont["glyf"] = glyf = newTable("glyf")
     glyf.glyphOrder = glyphOrder
     glyf.glyphs = glyphs_to_quadratic(ttFont.getGlyphSet(), **kwargs)
-    del ttFont["CFF "]
+    del ttFont[source]
+    if "VORG" in ttFont:            # CFF only; glyf keeps its own vertical origins
+        del ttFont["VORG"]
     glyf.compile(ttFont)
     update_hmtx(ttFont, glyf)
 

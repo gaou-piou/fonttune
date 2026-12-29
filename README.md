@@ -10,6 +10,15 @@ PKGBUILDs fetch it as a git source on `main`).
 Inputs are copied to `-o` first; steps edit the copies. A `fonttune.json` in
 the output records the version and the steps applied.
 
+What a font is (TrueType, CFF, CFF2, a collection) is read from its tables, never from its
+suffix. No two inputs may end up in the same output file, `-o` may not be a directory where an
+input would be overwritten (use `--in-place`), and with `--in-place` the conversion of `X.otf`
+stops if an `X.ttf` is already there. All of this is checked before anything is written.
+
+`otf2ttf` converts CFF and static CFF2 outlines; `X.otf` becomes `X.ttf` (a TrueType font that
+is named `.otf` is only renamed). A variable CFF2 font cannot be converted: it is left as it
+is, with a line, and `hint` and `pixel_grid` skip it.
+
 Order: weights, trak, otf2ttf, overlaps, alts, feature_cmap, bake_darkening, even_spacing | pixel_grid, hint, features, gasp.
 
 `weights` sets OS/2 usWeightClass of static fonts to the standard scale by their subfamily
@@ -104,12 +113,13 @@ copied (`kerx`, an unreadable, minimum or cross-stream subtable) is left as it i
 says why.
 
 `pixel_grid` rounds advances and kerning (GPOS and the legacy `kern` table) to whole pixels at
-one ppem, in static TrueType fonts. Glyphs that connect through their advance edge (box and block
+one ppem, in static TrueType fonts (CFF fonts need `otf2ttf` or `hint` in the same run;
+`configure` asks before it turns the conversion on). Glyphs that connect through their advance edge (box and block
 elements, Arabic, Syriac, N'Ko and other cursive scripts, Devanagari, Bengali, Gurmukhi and
 relatives, with their GSUB forms) are only rounded down, by less than a pixel, so joins never open.
 It and a baked `trak` drop `hdmx` and `LTSH`, which would still give the old widths.
 
-`hint` runs ttfautohint (presets balanced, sharp, natural, light; `--hint-mode/-min/-max/-limit/-xheight/-xsnap` override) and adds otf2ttf when it gets OTFs. FreeType runs the bytecode only at hintmedium/hintfull, so under hintslight it changes nothing; `configure` reads the desktop hint style and preselects `no` there. `fonttune hintconf -o 80-x.conf FONT...` writes the fontconfig snippet that enables bytecode hinting for those families (Chromium/Electron excluded); `--style none` writes the `nohint` one instead.
+`hint` runs ttfautohint (presets balanced, sharp, natural, light; `--hint-mode/-min/-max/-limit/-xheight/-xsnap` override) and adds otf2ttf, at its place in the order, when it gets CFF fonts. FreeType runs the bytecode only at hintmedium/hintfull, so under hintslight it changes nothing; `configure` reads the desktop hint style and preselects `no` there. `fonttune hintconf -o 80-x.conf FONT...` writes the fontconfig snippet that enables bytecode hinting for those families (Chromium/Electron excluded); `--style none` writes the `nohint` one instead.
 
 `nohint` (`--nohint`, `FONTTUNE_NOHINT=true`) leaves the fonts alone and has the package
 ship `conf.avail/81-<package>-nohint.conf`, written by `fonttune hintconf --style none
