@@ -93,6 +93,10 @@ def bake(font, size):
     for name, (adv, lsb) in list(hmtx.metrics.items()):
         if adv > 0:
             hmtx.metrics[name] = (adv + add, lsb)
+    if add:
+        for tag in ("hdmx", "LTSH"):            # they cache the old widths in pixels
+            if tag in font:
+                del font[tag]
     return f"baked {add:+d} units/glyph ({size:g}pt)"
 
 

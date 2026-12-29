@@ -10,6 +10,7 @@ from fontTools.ttLib.tables._k_e_r_n import KernTable_format_0
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "fonttune" / "steps"))
 import pixel_grid  # noqa: E402
+import strip_trak  # noqa: E402
 
 # at 1000 upm and 10 ppem a pixel is 100 units; every advance is 660 (up to 700)
 CMAP = {ord("a"): "a", ord("b"): "b", 0x2500: "line", 0x2588: "block",
@@ -70,3 +71,10 @@ def test_joining_glyphs_are_never_widened(tmp_path):
     assert width["a"] == width["b"] == 700
     for g in ("line", "block", "beh", "beh.init", "ka", "virama", "ssa", "kssa"):
         assert width[g] == 600, g                      # down: the join only overlaps
+
+
+def test_baked_tracking_drops_stale_device_widths(tmp_path, monkeypatch):
+    f = TTFont(font(tmp_path, widths=True))
+    monkeypatch.setattr(strip_trak, "tracking_at", lambda font, size: 12)
+    strip_trak.bake(f, 13)
+    assert "hdmx" not in f and "LTSH" not in f
