@@ -63,3 +63,45 @@ def test_other_ttfautohint_failures_still_fail_without_a_traceback(tmp_path):
     assert r.returncode != 0 and "hint: " in r.stderr and "boom" in r.stderr
     assert "Traceback" not in r.stderr and font.read_bytes() == before
     assert list(tmp_path.glob("*.ttf")) == [font]
+
+
+# ── check: gasp on fonts fonttune itself hinted (no version string) ──
+@needs_ttfautohint
+@pytest.mark.parametrize("args, warns", [
+    (["balanced"], True), (["natural"], False), (["sharp"], False), (["light"], False),
+    (["balanced", "--mode", "qss"], False), (["balanced", "--mode", "nqs"], True),
+    (["natural", "--mode", "snq"], True), (["balanced", "--xheight", "0"], True),
+])
+def test_check_reports_gasp_on_a_font_hinted_by_the_hint_step(tmp_path, args, warns):
+    from fonttune.check import check
+    font = build_ttf(tmp_path / "Text.ttf", "oOHx")
+    subprocess.run([sys.executable, "-I", str(HINT), args[0], str(font), *args[1:]], check=True)
+    assert "gasp" not in [c for c, _ in check(str(font))]      # ttfautohint's own gasp
+    subprocess.run([sys.executable, "-I", str(ROOT / "fonttune" / "steps" / "set_gasp.py"),
+                    "gridfit", str(font)], check=True)
+    assert "ttfautohint" not in (TTFont(font)["name"].getDebugName(5) or "")
+    assert ("gasp" in [c for c, _ in check(str(font))]) is warns
+
+
+@needs_ttfautohint
+def test_stem_modes_are_read_from_the_bytecode(tmp_path):
+    from fonttune.check import stem_modes
+    src = build_ttf(tmp_path / "src.ttf", "oOHx")
+    for mode in ("nnn", "qqq", "sss", "nqs", "qsn", "snq", "qsq"):
+        out = tmp_path / f"{mode}.ttf"
+        subprocess.run(["ttfautohint", "-n", "-a", mode, str(src), str(out)], check=True)
+        assert stem_modes(TTFont(out)) == mode
+
+
+def test_check_ignores_bytecode_of_other_hinters_for_gasp(tmp_path):
+    from fontTools.ttLib import newTable
+    from fontTools.ttLib.tables import ttProgram
+    from fonttune.check import check
+    f = TTFont(build_ttf(tmp_path / "a.ttf", "oOHx"))
+    f["fpgm"] = newTable("fpgm")
+    f["fpgm"].program = ttProgram.Program()
+    f["fpgm"].program.fromBytecode(bytes.fromhex("b800002c4bb800095058b101018e"))
+    f["gasp"] = newTable("gasp")
+    f["gasp"].gaspRange = {0xFFFF: 3}
+    f.save(tmp_path / "b.ttf")
+    assert "gasp" not in [c for c, _ in check(str(tmp_path / "b.ttf"))]

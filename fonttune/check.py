@@ -11,7 +11,7 @@ Every check is tied to a measurement (README, `fonttune xheight`/`darken`):
             differently (Noto Sans: 0x3 everywhere moves pixels up to 20 px,
             0x3 from 21 ppem only or 0x7 at every size tested up to 48 px;
             not when the 2nd and 3rd stem-mode letters match, e.g. nnn/sss,
-            which the font does not record; other hinters were not measured)
+            read back from the bytecode; other hinters were not measured)
   names     the typographic family (nameID 16, else 1) is empty
 
 --fontbakery also runs `fontbakery check-universal` when it is installed
@@ -78,6 +78,44 @@ def family(name):
     return None
 
 
+# how the function program ttfautohint writes begins (1.8, every option set); --no-info, which the
+# hint step passes, leaves no other trace of it
+TTFAUTOHINT_FPGM = bytes.fromhex("b0002c20b000555845592020")
+STEM_MODES = {-100: "n", 0: "q", 100: "s"}
+
+
+def ttfautohinted(font):
+    if "fpgm" not in font:
+        return False
+    if font["fpgm"].program.getBytecode()[:len(TTFAUTOHINT_FPGM)] == TTFAUTOHINT_FPGM:
+        return True
+    return "name" in font and "ttfautohint" in (font["name"].getDebugName(5) or "")
+
+
+def stem_modes(font):
+    """ttfautohint's --stem-width-mode, read back from the control value program, or None.
+
+    It stores -100, 0 or 100 (n, q, s) into one control value: for grayscale, then GDI ClearType,
+    then DirectWrite ClearType (that one in two branches)."""
+    if "prep" not in font:
+        return None
+    asm = [line.split("/*")[0].strip() for line in font["prep"].program.getAssembly()]
+    stored = {}
+    for i, op in enumerate(asm):
+        if not (op.startswith(("PUSHB", "PUSHW", "NPUSH"))):
+            continue
+        args = []
+        for line in asm[i + 1:]:
+            if not line.lstrip("-").isdigit():
+                break
+            args.append(int(line))
+        end = i + 1 + len(args)
+        if len(args) == 2 and end < len(asm) and asm[end].startswith("WCVTP") and args[1] in STEM_MODES:
+            stored.setdefault(args[0], []).append(STEM_MODES[args[1]])
+    found = ["".join(v[:3]) for v in stored.values() if len(v) == 4 and v[2] == v[3]]
+    return found[0] if len(found) == 1 else None
+
+
 def check(path, number=0):
     """-> list of (check, message) warnings for one font (number: index in a .ttc)."""
     with TTFont(path, fontNumber=number) as f:
@@ -96,13 +134,13 @@ def check_font(f):
     if "fvar" in f and "fpgm" in f:
         warn.append(("vf-hints", "variable font with bytecode: the other instances distort under "
                                  "hintmedium/full; fonttune does not hint VFs (strip: ttfautohint --dehint)"))
-    version = (f["name"].getDebugName(5) or "") if "name" in f else ""
-    if "fpgm" in f and "gasp" in f and "ttfautohint" in version:
+    if "gasp" in f and ttfautohinted(f):
         bad = gasp_small_ranges(f["gasp"])
-        if bad:
+        modes = stem_modes(f)
+        if bad and not (modes and modes[1] == modes[2]):
             warn.append(("gasp", f"gasp leaves symmetric smoothing off ({', '.join(bad)}): under "
                                  "hintmedium/full FreeType 2.15 runs ttfautohint's bytecode "
-                                 "differently unless its stem mode is nnn/sss-like "
+                                 f"differently with the stem mode {modes or '(unknown)'} "
                                  "(fonttune gasp=smooth)"))
     if "name" not in f or not family(f["name"]):
         warn.append(("names", "no family name (nameID 16 or 1)"))

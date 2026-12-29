@@ -275,8 +275,9 @@ changes rendering on this desktop:
   any range. Under hintmedium/full FreeType 2.15 runs its bytecode
   differently (Noto Sans: 0x3 at every size moves pixels up to 20 px; 0x3
   only from 21 ppem, or 0x7, moves them up to 48 px too), except when the
-  2nd and 3rd stem-mode letters match (natural/light nnn, sharp sss; the font does
-  not record the mode). Other hinters were not measured, so
+  2nd and 3rd stem-mode letters match (natural/light nnn, sharp sss). ttfautohint is
+  recognised by its bytecode, so fonts hinted without a version string (the `hint` step
+  writes none) are checked too, and the stem mode is read back from it. Other hinters were not measured, so
   their fonts are not flagged.
 - `names`: no family name.
 
