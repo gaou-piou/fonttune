@@ -12,6 +12,9 @@ the output records the version and the steps applied.
 
 Order: weights, trak, otf2ttf, overlaps, alts, feature_cmap, bake_darkening, even_spacing | pixel_grid, hint, features, gasp.
 
+`weights` sets OS/2 usWeightClass of static fonts to the standard scale by their subfamily
+name (nameID 17 or 2; without 17, also a weight word ending nameID 1, as in "Roboto Black").
+
 `overlaps` (`--overlaps`, on in the `clean` profile) merges the contours of the glyphs a static
 TrueType font flags as overlapping (OVERLAP_SIMPLE/COMPOUND) with skia-pathops and clears the
 flags: FreeType draws flagged glyphs with 4x4 oversampling, which moves 30-42% of the pixels at

@@ -28,7 +28,10 @@ Thin (200); every other family uses the OpenType scale, Thin 100 and ExtraLight
 200, so Inter Thin is not pushed onto ExtraLight.
 
 The weight is looked up by the font's own subfamily name (nameID 17, falling
-back to nameID 2, with any "Italic" dropped), never by filename.
+back to nameID 2, with any "Italic" dropped), never by filename. Without
+nameID 17, nameID 2 only says Regular or Bold, so a weight word at the end of
+nameID 1 ("Roboto Black") counts; a face that declares 400, and the Bold linked
+to such a family, keep their weight.
 """
 import sys
 
@@ -93,6 +96,30 @@ def _subfamily(font):
     return None
 
 
+def _key(text):
+    return text.lower().replace("italic", "").replace("oblique", "") \
+        .replace(" ", "").replace("-", "")
+
+
+# words that may follow the weight word in a family name
+AFTER_WEIGHT = {"condensed", "compressed", "expanded", "extended", "narrow", "wide",
+                "italic", "oblique"}
+
+
+def _family_weight(font, table):
+    """The trailing weight word of nameID 1 ("Arial Black", "Foo Semi Bold Condensed"),
+    or None."""
+    name = font["name"]
+    rec = name.getName(1, 3, 1, 0x409) or name.getName(1, 1, 0, 0)
+    words = str(rec).split() if rec is not None else []
+    while words and words[-1].lower() in AFTER_WEIGHT:
+        words.pop()
+    for n in (2, 1):                       # "Extra Bold" before "Bold"
+        if len(words) > n and _key("".join(words[-n:])) in table:
+            return _key("".join(words[-n:]))
+    return None
+
+
 def target(font, path="", warn=True):
     """(subfamily, old, new) for a static font, or None when it is not handled."""
     if "fvar" in font or "OS/2" not in font:
@@ -102,14 +129,24 @@ def target(font, path="", warn=True):
         if warn:
             sys.stderr.write("fix_weights: %s: no subfamily name, skipped\n" % path)
         return None
-    key = sub.lower().replace("italic", "").replace(" ", "").replace("-", "")
-    key = key or "regular"
+    key = _key(sub) or "regular"
     table = _table(font)
+    old = font["OS/2"].usWeightClass
+    typographic = font["name"].getName(17, 3, 1, 0x409) or font["name"].getName(17, 1, 0, 0)
+    if typographic is None and key in ("regular", "bold"):
+        # nameID 2 alone can only say regular or bold: "Arial Black" is Regular too
+        word = _family_weight(font, table)
+        if word not in (None, "regular", "bold"):
+            # the bold linked to such a family has a weight of its own, and a face
+            # that declares 400 ("Archivo Black") is meant to be the regular one
+            if key == "bold" or old == 400:
+                return sub, old, old
+            key = word
     if key not in table:
         if warn:
             sys.stderr.write("fix_weights: %s: unknown subfamily %r, skipped\n" % (path, sub))
         return None
-    return sub, font["OS/2"].usWeightClass, table[key]
+    return sub, old, table[key]
 
 
 def fix(path):
