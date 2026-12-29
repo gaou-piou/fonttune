@@ -90,6 +90,12 @@ GPOS, because shapers stop reading the table once GPOS has a kern feature (the t
 programs that read only it). A font whose kerning cannot be copied (`kerx`, an unreadable,
 minimum or cross-stream subtable, right-to-left pairs) is left as it is, and the log says why.
 
+`pixel_grid` rounds advances and kerning (GPOS and the legacy `kern` table) to whole pixels at
+one ppem, in static TrueType fonts. Glyphs that connect through their advance edge (box and block
+elements, Arabic, Syriac, N'Ko and other cursive scripts, Devanagari, Bengali, Gurmukhi and
+relatives, with their GSUB forms) are only rounded down, by less than a pixel, so joins never open.
+It and a baked `trak` drop `hdmx` and `LTSH`, which would still give the old widths.
+
 `hint` runs ttfautohint (presets balanced, sharp, natural, light; `--hint-mode/-min/-max/-limit/-xheight/-xsnap` override) and adds otf2ttf when it gets OTFs. FreeType runs the bytecode only at hintmedium/hintfull, so under hintslight it changes nothing; `configure` reads the desktop hint style and preselects `no` there. `fonttune hintconf -o 80-x.conf FONT...` writes the fontconfig snippet that enables bytecode hinting for those families (Chromium/Electron excluded); `--style none` writes the `nohint` one instead.
 
 `nohint` (`--nohint`, `FONTTUNE_NOHINT=true`) leaves the fonts alone and has the package

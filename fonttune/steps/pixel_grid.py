@@ -15,15 +15,19 @@ spacing changes: up to half a target pixel per glyph, scaled with the size.
 Static TrueType-flavoured fonts only (hmtx is the only place the advances live,
 HVAR / CFF widths are not touched): variable and CFF fonts and monospaced fonts are
 copied unchanged. Outlines and mark anchors are not moved; the rounding goes into the
-right sidebearing, and kerning values are rounded to whole pixels: at the target size a
-pair's gap changes by at most half a pixel, and kerns under half a pixel become 0
-(Inter at 16 ppem keeps 6 of 15 kerned test pairs).
+right sidebearing, and kerning values (GPOS and the legacy 'kern' table) are rounded to
+whole pixels: at the target size a pair's gap changes by at most half a pixel, and kerns
+under half a pixel become 0 (Inter at 16 ppem keeps 6 of 15 kerned test pairs). Glyphs
+that connect through their advance edge (box and block elements, cursive scripts, the
+headline of Devanagari, Bengali and relatives) are only ever rounded down, by less than a
+pixel, so a join can overlap but never open. Tables caching the old pixel widths (hdmx,
+LTSH) are dropped.
 
 The grid is exact only when unitsPerEm / ppem is a whole number of font units
 (2048 at 16, 1000 at 20). Otherwise every advance is off by a fraction of a unit and
 the error adds up along a line (up to 0.5 px over 80 characters); a warning says so.
 """
-import argparse, os, shutil
+import argparse, math, os, shutil, unicodedata
 from fontTools.ttLib import TTFont
 
 
@@ -31,8 +35,44 @@ def rnd(v, unit):
     return int(round(v / unit)) * unit
 
 
+# scripts whose letters meet at the advance edge (cursive joining or a headline)
+CONNECTING = ("ADLAM", "ARABIC", "BENGALI", "CHORASMIAN", "DEVANAGARI", "DOGRA", "GURMUKHI",
+              "HANIFI ROHINGYA", "KAITHI", "MANDAIC", "MANICHAEAN", "MODI", "MONGOLIAN",
+              "NANDINAGARI", "NKO", "OLD UYGHUR", "PHAGS-PA", "PSALTER PAHLAVI", "SHARADA",
+              "SIDDHAM", "SOGDIAN", "SYLOTI NAGRI", "SYRIAC", "TAKRI", "TIRHUTA")
+
+
+def connects(cp):
+    # box drawing, block elements, symbols for legacy computing
+    if 0x2500 <= cp <= 0x259F or 0x1FB00 <= cp <= 0x1FBFF: return True
+    name = unicodedata.name(chr(cp), "")
+    return name.startswith(tuple(s + " " for s in CONNECTING))
+
+
+def joining_glyphs(font):
+    """Glyphs those characters can be shaped into: the cmap, then GSUB."""
+    from fontTools import subset
+    s = subset.Subsetter()
+    s.glyphs = {g for cp, g in (font.getBestCmap() or {}).items() if connects(cp)}
+    if "GSUB" in font and s.glyphs: font["GSUB"].closure_glyphs(s)
+    return s.glyphs
+
+
+def legacy_kern_values(font):
+    """(table, pair) of every horizontal kerning value of the 'kern' table."""
+    kern = font["kern"]
+    apple = getattr(kern, "version", 0) == 1.0
+    for st in getattr(kern, "kernTables", []):
+        if not hasattr(st, "kernTable"): continue
+        # vertical, minimum and cross-stream subtables are not advances
+        if (st.coverage & 0xE0) if apple else (st.coverage & 7) != 1: continue
+        for pair in st.kernTable:
+            yield st.kernTable, pair
+
+
 def kern_values(font):
     gpos = font["GPOS"].table
+    if gpos.LookupList is None: return
     for lk in gpos.LookupList.Lookup:
         for st in lk.SubTable:
             if lk.LookupType == 9: st = st.ExtSubTable
@@ -59,16 +99,32 @@ def process(src, dst, ppem):
               f"(pick a ppem that divides the units per em)")
     hmtx = f["hmtx"].metrics
     n = 0
+    joining = joining_glyphs(f)
     for g, (adv, lsb) in list(hmtx.items()):
         if adv <= 0: continue            # combining marks
-        new = max(unit, rnd(adv, unit))
-        if new != adv: hmtx[g] = (int(round(new)), lsb); n += 1
+        if g in joining:                 # never wider: a gap would open at the join
+            new = int(round(math.floor(adv / unit) * unit)) or adv
+        else:
+            new = int(round(max(unit, rnd(adv, unit))))
+        if new != adv: hmtx[g] = (new, lsb); n += 1
+    if n:
+        for tag in ("hdmx", "LTSH"):     # they cache the old widths in pixels
+            if tag in f: del f[tag]
     k = 0
     if "GPOS" in f:
         for v in kern_values(f):
             if v is not None and getattr(v, "XAdvance", None):
                 nv = int(round(rnd(v.XAdvance, unit)))
                 if nv != v.XAdvance: v.XAdvance = nv; k += 1
+    if "kern" in f:
+        for table, pair in legacy_kern_values(f):
+            nv = int(round(rnd(table[pair], unit)))
+            if nv != table[pair]: table[pair] = nv; k += 1
+        if any(not hasattr(t, "kernTable") for t in getattr(f["kern"], "kernTables", [None])):
+            print(f"  warning: {os.path.basename(src)}: part of the legacy kern table cannot be "
+                  f"read and is not rounded")
+    if "kerx" in f:
+        print(f"  warning: {os.path.basename(src)}: kerx kerning is not rounded")
     f["hhea"].advanceWidthMax = max(a for a, _ in hmtx.values())
     f.save(dst)
     return f"{n} advances, {k} kern values"
