@@ -258,7 +258,6 @@ def pmap(step, jobs, items):
 
 # ── features from fontconfig ────────────────────────────────────────────────
 ALWAYS = {"kern", "liga", "ccmp", "locl", "mark", "mkmk", "calt", "clig", "rlig", "rvrn"}
-REFUSED = {"aalt", "ordn", "dlig", "salt", "hlig", "hist"}
 
 
 def note(msg):
@@ -270,6 +269,7 @@ def features_from_conf(conf, fam_re):
     whose family matches fam_re."""
     if not Path(conf).is_file():
         die(f"{conf} not found (use --fonts-conf)")
+    from .steps.make_features import RISKY  # the one list of what is not for all text
     rx = re.compile(fam_re or "")
     tags = []
     for m in ET.parse(conf).getroot().iter("match"):
@@ -285,7 +285,7 @@ def features_from_conf(conf, fam_re):
                 tag = (st.text or "").strip()
                 why = ("negated" if tag.startswith("-") else
                        "already applied by every shaper" if tag in ALWAYS else
-                       "refused by make_features.py" if tag in REFUSED else None)
+                       "refused by make_features.py" if tag in RISKY else None)
                 if why:
                     note(f"fonts.conf: '{tag}' skipped ({why})")
                 elif tag not in tags:

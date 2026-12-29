@@ -1220,3 +1220,21 @@ def test_a_font_without_gsub_does_not_stop_the_set(tmp_path):
     assert "'ss02' missing from 1 file(s)" in r.stdout
     r = make_features("--features", "ss02", without)       # alone: no font has the tag
     assert r.returncode != 0 and "no font in this set has ss02" in r.stderr
+
+
+@pytest.mark.parametrize("tag", ["frac", "numr", "dnom"])
+def test_fraction_features_are_refused(tmp_path, tag, capsys, monkeypatch):
+    monkeypatch.syspath_prepend(str(BIN.parent.parent))
+    """Applied to all text they turn every digit or slash into a piece of a fraction."""
+    from fonttune.cli import features_from_conf
+    path = features_font(tmp_path / "t.ttf", f"feature {tag} {{ sub a by a.x; }} {tag};")
+    before = path.read_bytes()
+    r = make_features("--features", tag, path)
+    assert r.returncode != 0 and "--allow-risky" in r.stderr and path.read_bytes() == before
+    assert make_features("--features", tag, "--allow-risky", path).returncode == 0
+
+    conf = tmp_path / "fonts.conf"
+    conf.write_text('<fontconfig><match target="font"><test name="family"><string>T</string></test>'
+                    f'<edit name="fontfeatures"><string>{tag}</string></edit></match></fontconfig>')
+    assert features_from_conf(conf, "") == []
+    assert f"'{tag}' skipped (refused by make_features.py)" in capsys.readouterr().err

@@ -27,7 +27,8 @@ Two things to know before you use it:
 
   * Features that are not meant to be on for all text (aalt is a bucket of
     every alternate, ordn turns H2O into H2O with an ordinal o, frac turns
-    21/2 into two and a half) are refused unless --allow-risky is given.
+    21/2 into two and a half, numr and dnom shrink every digit) are refused
+    unless --allow-risky is given.
 
 One tag can also mean different things in different fonts of the same set.
 Apple's ss03 is the centred colon in SF Pro and "un-slash the zero" in SF
@@ -72,6 +73,9 @@ RISKY = {
     "dlig": "discretionary ligatures, which are discretionary for a reason",
     "hlig": "historical ligatures",
     "hist": "historical forms",
+    "frac": "fractions: turns every 1/2 in a version number, path or date into one",
+    "numr": "numerators: every digit becomes a small raised one",
+    "dnom": "denominators: every digit becomes a small lowered one",
 }
 
 
