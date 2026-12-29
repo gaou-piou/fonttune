@@ -1183,9 +1183,9 @@ def test_features_survive_a_feature_variation(tmp_path):
     addOpenTypeFeaturesFromString(font, """
         conditionset heavy { wght 600 900; } heavy;
         lookup A { sub a by a.x; } A;
-        lookup H { sub a by a.y; } H;
+        lookup H { sub b by b.y; } H;    # feaLib adds these to the default lookups
         lookup C { sub c by c.x; } C;
-        lookup K { sub c by c.y; } K;
+        lookup K { sub c.x by c.y; } K;
         feature calt { lookup C; } calt;
         feature ss02 { lookup A; } ss02;
         variation ss02 heavy { lookup H; } ss02;
@@ -1204,7 +1204,7 @@ def test_features_survive_a_feature_variation(tmp_path):
         order = TTFont(path).getGlyphOrder()
         return [order[i.codepoint] for i in buf.glyph_infos]
     want = {w: at(w, {"ss02": True}) for w in (400, 800)}
-    assert want == {400: ["a.x", "b", "c.x"], 800: ["a.y", "b", "c.y"]}
+    assert want == {400: ["a.x", "b", "c.x"], 800: ["a.x", "b.y", "c.y"]}
     r = make_features("--features", "ss02", path)
     assert r.returncode == 0, r.stderr
     assert {w: at(w, {}) for w in (400, 800)} == want
