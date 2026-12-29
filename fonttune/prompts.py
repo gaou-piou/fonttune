@@ -492,12 +492,12 @@ def ask_reports(cfg, facts, ask, skipped):
     if ask("darken"):
         if hs not in ("slight", ""):
             print(f"  note: the desktop uses hint style '{hs}': stem darkening reaches TrueType "
-                  "fonts only under hintslight and CFF fonts under every hint style, so until "
-                  "you switch to it the curve changes only CFF text.")
+                  "fonts only under hintslight. A curve fitted to a CFF Regular also changes "
+                  "CFF fonts under every hint style; until you switch, nothing else changes.")
         if cfg.get("nohint"):
             print("  note: nohint is on: with its snippet enabled these families are unhinted "
                   "and the curve does not reach the TrueType ones (CFF ones are still "
-                  "darkened); the report measures the Regular as hintslight draws it.")
+                  "darkened if the Regular is CFF); the report measures the Regular as hintslight draws it.")
         cur = str(cfg["darken"] or "")
         opts = [("", "no"),
                 ("2.5", "+2.5% ink at the interface size: a light lift that keeps the design's "
@@ -510,7 +510,9 @@ def ask_reports(cfg, facts, ask, skipped):
             "Fit a stem-darkening curve to the Regular and print the setting for it?"
             "\n\nFreeType can thicken thin stems (stem darkening), in TrueType fonts only "
             "under hintslight and in CFF fonts under every hint style, by an "
-            "amount read off one global curve. The stock curve adds about 9% ink to a "
+            "amount read off one global curve. With a TrueType Regular the curve leaves "
+            "CFF fonts alone (darkening costs them x-height at many sizes; `fonttune darken "
+            "--cff` turns it on); with a CFF Regular the report lists the sizes that change. The stock curve adds about 9% ink to a "
             "regular interface font at 16 px, more than most fonts need, and it is all or "
             "nothing."
             f"\n\nAfter the steps the stem of 'o' in the Regular is measured on the system "
@@ -518,7 +520,7 @@ def ask_reports(cfg, facts, ask, skipped):
             f"({auto_ppem():g} ppem now) and fades to nothing at twice that size, so HiDPI "
             f"text is left alone. It prints a FREETYPE_PROPERTIES line for "
             f"~/.config/environment.d/; nothing is written. The setting is global: every "
-            f"autofitted or CFF font gets the same curve. Chromium applies it to neither "
+            f"font the curve covers gets it. Chromium applies it to neither "
             f"kind."), opts, cur)
         if d == "custom":
             while True:

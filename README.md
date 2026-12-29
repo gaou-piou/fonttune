@@ -239,8 +239,20 @@ moves in steps of about 1% (FreeType rounds the amount to 1/64 px), so the
 closest step wins. It shows the gain at a few sizes for every font given and
 any dotted letter (`i`, `ä`, `ΐ`) whose dot merges into the body. It reaches
 TrueType fonts only under hintslight (cairo/GTK3, GTK4 with hinting on) and
-CFF fonts under every hint style; Chromium applies neither. Every autofitted
-or CFF font on the system gets the same curve. Nothing is
+CFF fonts under every hint style; Chromium applies neither. Every font the
+curve covers on the system gets the same curve.
+
+CFF fonts are covered only by a curve fitted to a CFF font, or with `--cff`;
+otherwise the line keeps their darkening off (FreeType's default). With CFF
+darkening on, whatever the amount, FreeType's CFF hinter stops rounding small
+x-heights and capitals up, so CFF text loses a whole pixel of height at many
+sizes, also at and above `--zero-at`. Measured on the 203 CFF fonts installed
+here (FreeType 2.15, 9 to 48 px), an all-zero curve changes the x-height of 194
+of them, at between 6 and 127 fonts per size up to 40 px. A curve fitted to a
+TrueType interface font adds up to 5% median ink to them, yet 22 to 97 of them
+lose ink at a given size from 9 to 29 px. When CFF darkening is on, the report
+lists for every CFF font given the sizes where its x-height or capitals move;
+`bake_darkening` adds the weight without that. Nothing is
 written: put the line in `~/.config/environment.d/` yourself. The
 measurements use the system FreeType (`fonttune/ftrender.py`); freetype-py
 wheels bundle an older one.

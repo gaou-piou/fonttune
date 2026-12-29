@@ -15,6 +15,11 @@ This fits the curve to one font instead:
     reaches 0 at the stem at --zero-at (HiDPI: nothing changes there),
   * y0 is searched until the text gains --ink percent of ink at --ppem.
 
+CFF stem darkening is turned on only for a curve fitted to a CFF font (or with
+--cff). With it on, whatever the amount, FreeType's CFF hinter stops rounding
+small x-heights and capitals up, so CFF fonts lose a whole pixel of height at
+many sizes (194 of 203 installed ones). The report names those sizes.
+
 It prints the FREETYPE_PROPERTIES line; it never writes a file. The curve
 reaches TrueType fonts only under hintslight (FT_LOAD_TARGET_LIGHT, the
 autofitter; not GTK4 with hinting none) and CFF fonts under every hint style.
@@ -32,18 +37,21 @@ BASE = "truetype:interpreter-version=40"
 DOTTED = "ijäöüÄÖÜïϊΐΰ;:!?"
 
 
-def props(curve):
+def props(curve, cff=True):
+    """FREETYPE_PROPERTIES for curve; cff=False: the autofitter only, CFF darkening stays off
+    (FreeType's default)."""
     if curve is None:
         return f"{BASE} autofitter:no-stem-darkening=1 cff:no-stem-darkening=1"
     c = ",".join(map(str, curve))
     return (f"{BASE} autofitter:no-stem-darkening=0 autofitter:darkening-parameters={c}"
-            f" cff:no-stem-darkening=0 cff:darkening-parameters={c}")
+            + (f" cff:no-stem-darkening=0 cff:darkening-parameters={c}" if cff
+               else " cff:no-stem-darkening=1"))
 
 
-def renderer(curve):
+def renderer(curve, cff=True):
     """A Renderer whose library was created under the curve (FreeType reads the env then)."""
     old = os.environ.get("FREETYPE_PROPERTIES")
-    os.environ["FREETYPE_PROPERTIES"] = props(curve)
+    os.environ["FREETYPE_PROPERTIES"] = props(curve, cff)
     try:
         return Renderer()
     finally:
@@ -130,9 +138,47 @@ def fit(font, ppem, zero_at, target, text=TEXT):
     return s, best[0], best[1]
 
 
-def report(fonts, curve, sizes, text=TEXT):
-    rows = []
+def is_cff(font):
+    from fontTools.ttLib import TTFont
+    with TTFont(font, lazy=True, fontNumber=0) as f:   # face 0, like FreeType
+        return "CFF " in f or "CFF2" in f
+
+
+def height_changes(font, curve, sizes):
+    """-> {"x": [ppem], "H": [ppem]}: where the hinted top of the glyph moves by a pixel."""
+    out = {"x": [], "H": []}
     with renderer(None) as off, renderer(curve) as on:
+        for c, moved in out.items():
+            for p in sizes:
+                a, b = off.extent(font, p, c), on.extent(font, p, c)
+                if a and b and abs(b[0] - a[0]) >= 0.5:
+                    moved.append(p)
+    return out
+
+
+def ranges(hit, sizes):
+    """"9-11, 13.33": the runs of sizes (ascending) that are all in hit."""
+    runs, open_run = [], False
+    for p in sizes:
+        if p in hit:
+            if open_run:
+                runs[-1][1] = p
+            else:
+                runs.append([p, p])
+        open_run = p in hit
+    return ", ".join(f"{a:g}" if a == b else f"{a:g}-{b:g}" for a, b in runs)
+
+
+def heights_line(font, curve, sizes):
+    """What the curve does to the x-height and capitals of a CFF font, '' for nothing."""
+    moved = height_changes(font, curve, sizes)
+    return "; ".join(f"{name} {ranges(moved[c], sizes)} ppem"
+                     for c, name in (("x", "x-height"), ("H", "capitals")) if moved[c])
+
+
+def report(fonts, curve, sizes, text=TEXT, cff=True):
+    rows = []
+    with renderer(None) as off, renderer(curve, cff) as on:
         for f in fonts:
             lost = sorted(gaps(off, f, min(sizes)) - gaps(on, f, min(sizes)))
             gains = [on.ink(f, p, text) / (off.ink(f, p, text) or 1) - 1 for p in sizes]
@@ -160,6 +206,9 @@ def main(argv=None):
     ap.add_argument("--ppem", type=float, help="size to darken at (default: GNOME UI font size)")
     ap.add_argument("--zero-at", type=float, help="ppem where darkening reaches 0 (default: 2 x --ppem)")
     ap.add_argument("--ink", type=float, default=2.5, help="ink gain at --ppem, percent (default 2.5)")
+    ap.add_argument("--cff", action="store_true",
+                    help="darken CFF fonts too when the curve is fitted to a TrueType font (they "
+                         "lose x-height at many sizes; on by itself for a CFF font)")
     ap.add_argument("--quiet", action="store_true", help="print only the FREETYPE_PROPERTIES value")
     a = ap.parse_args(argv)
     if any(v is not None and not (math.isfinite(v) and v > 0) for v in (a.ppem, a.zero_at)):
@@ -186,20 +235,44 @@ def main(argv=None):
     if far:
         print(f"darken: closest reachable gain is {gain * 100:.1f}%, not {a.ink:g}% "
               f"(--zero-at too close to --ppem, or the steps are coarse)", file=sys.stderr)
+    fitted_cff = is_cff(a.fonts[0])
+    cff = a.cff or fitted_cff
+    measured = sorted({*range(9, 49), ppem, round(ppem * 1.25, 2), round(ppem * 1.5, 2), zero})
+    heights = {f: heights_line(f, curve, measured) for f in a.fonts if cff and is_cff(f)}
     if a.quiet:
-        print(props(curve))
+        for f, moved in heights.items():
+            if moved:
+                print(f"darken: {os.path.basename(f)}: CFF heights change by a pixel: {moved}",
+                      file=sys.stderr)
+        print(props(curve, cff))
         return 0
     sizes = sorted({ppem, round(ppem * 1.25, 2), round(ppem * 1.5, 2), zero})
     print(f"stem ('o'): {s * ppem:.2f} px at {ppem:g} ppem, {s * zero:.2f} px at {zero:g} ppem")
     print(f"curve: {','.join(map(str, curve))}\n")
     print("ink gain    " + "".join(f"{p:>8g}" for p in sizes) + "   dots that merge")
-    for f, gains, lost in report(a.fonts, curve, sizes):
+    for f, gains, lost in report(a.fonts, curve, sizes, cff=cff):
         print(f"{os.path.basename(f)[:40]:40}\n            " + "".join(f"{g * 100:>7.1f}%" for g in gains)
               + "   " + ("".join(lost) or "none"))
-    print("\nTrueType fonts change only under hintslight, CFF fonts under every hint style; "
-          "every autofitted/CFF font gets this curve. Put this in ~/.config/environment.d/*.conf "
-          "and log in again:\n")
-    print(f"FREETYPE_PROPERTIES={props(curve)}")
+    print()
+    for f, moved in heights.items():
+        name = os.path.basename(f)
+        print(f"{name}: CFF heights change by a pixel: {moved}" if moved else
+              f"{name}: CFF heights unchanged from {measured[0]:g} to {measured[-1]:g} ppem")
+    if any(heights.values()):
+        print("FreeType stops rounding small x-heights up whenever CFF darkening is on, whatever the "
+              "amount. To give CFF fonts weight and keep their heights, draw it into them instead "
+              "(bake_darkening).")
+    if not cff:
+        for f in a.fonts:
+            if is_cff(f):
+                print(f"{os.path.basename(f)}: CFF, left undarkened: CFF darkening costs x-height at "
+                      "many sizes. --cff turns it on and lists them.")
+    reach = ("CFF fonts under every hint style; every autofitted/CFF font gets this curve" if cff else
+             "CFF fonts not at all (FreeType's default; see --cff); every autofitted font gets "
+             "this curve")
+    print(f"\nTrueType fonts change only under hintslight, {reach}. Put this in "
+          "~/.config/environment.d/*.conf and log in again:\n")
+    print(f"FREETYPE_PROPERTIES={props(curve, cff)}")
     return 0
 
 

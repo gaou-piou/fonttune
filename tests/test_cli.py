@@ -469,7 +469,7 @@ def test_darken_cli(tmp_path):
     r = run("darken", "--ppem", "16", "--quiet", font)
     assert r.returncode == 0 and "autofitter:darkening-parameters=" in r.stdout
     r = run("darken", "--ppem", "16", font)
-    assert "CFF fonts under every hint style" in " ".join(r.stdout.split()), r.stdout
+    assert "CFF fonts not at all" in " ".join(r.stdout.split()), r.stdout
     junk = tmp_path / "junk.ttf"
     junk.write_bytes(b"not a font")
     bitmap = next(Path("/usr/share/fonts/misc").glob("*.pcf.gz"), None)

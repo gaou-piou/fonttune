@@ -105,3 +105,72 @@ def test_check_ignores_bytecode_of_other_hinters_for_gasp(tmp_path):
     f["gasp"].gaspRange = {0xFFFF: 3}
     f.save(tmp_path / "b.ttf")
     assert "gasp" not in [c for c, _ in check(str(tmp_path / "b.ttf"))]
+
+
+# ── darken: CFF stem darkening costs whole pixels of x-height ──
+ADWAITA = "/usr/share/fonts/Adwaita/AdwaitaSans-Regular.ttf"
+C059 = "/usr/share/fonts/gsfonts/C059-Roman.otf"
+
+
+@pytest.fixture
+def darken_fonts():
+    pytest.importorskip("freetype")
+    if not (Path(ADWAITA).is_file() and Path(C059).is_file()):
+        pytest.skip("needs Adwaita Sans and C059")
+    return ADWAITA, C059
+
+
+def height_changes(font, curve, sizes):
+    """{char: [ppem]} where the top of x / H moves when the curve also reaches CFF."""
+    from fonttune import darken
+    out = {"x": [], "H": []}
+    with darken.renderer(None) as off, darken.renderer(curve) as on:
+        for c in out:
+            out[c] = [p for p in sizes
+                      if round(on.extent(font, p, c)[0] - off.extent(font, p, c)[0])]
+    return out
+
+
+def test_truetype_curve_leaves_cff_fonts_as_they_are(darken_fonts):
+    ttf, cff = darken_fonts
+    r = run("darken", "--ppem", "16", ttf, cff)
+    assert r.returncode == 0, r.stderr
+    line = r.stdout.strip().splitlines()[-1]
+    assert "cff:no-stem-darkening=1" in line and "cff:darkening-parameters" not in line
+    assert "autofitter:darkening-parameters=" in line
+    assert "C059-Roman.otf: CFF, left undarkened" in r.stdout and "--cff" in r.stdout
+    r = run("darken", "--ppem", "16", "--quiet", ttf)
+    assert "cff:no-stem-darkening=1" in r.stdout
+
+
+def test_cff_on_request_reports_every_size_that_changes(darken_fonts):
+    ttf, cff = darken_fonts
+    from fonttune import darken
+    r = run("darken", "--ppem", "16", "--cff", ttf, cff)
+    assert r.returncode == 0, r.stderr
+    line = r.stdout.strip().splitlines()[-1]
+    assert "cff:no-stem-darkening=0 cff:darkening-parameters=" in line
+    curve = [int(v) for v in line.split("cff:darkening-parameters=")[1].split()[0].split(",")]
+    changed = height_changes(cff, curve, range(9, 49))
+    assert changed["x"], "C059 is expected to lose x-height"
+    report = r.stdout.split("C059-Roman.otf: CFF heights", 1)[1]
+    assert f"x-height {darken.ranges(changed['x'], range(9, 49))}" in " ".join(report.split())
+
+
+def test_cff_fit_darkens_cff_and_says_which_heights_move(darken_fonts):
+    _, cff = darken_fonts
+    r = run("darken", "--ppem", "16", cff)
+    assert r.returncode == 0, r.stderr
+    assert "cff:no-stem-darkening=0" in r.stdout.strip().splitlines()[-1]
+    assert "C059-Roman.otf: CFF heights" in r.stdout and "bake_darkening" in r.stdout
+    r = run("darken", "--ppem", "16", "--quiet", cff)
+    assert r.stdout.startswith("truetype:") and len(r.stdout.splitlines()) == 1
+    assert "x-height" in r.stderr
+
+
+def test_ranges_names_runs_of_sizes():
+    pytest.importorskip("freetype")
+    from fonttune.darken import ranges
+    sizes = [9, 10, 11, 12, 13, 13.33, 14, 15]
+    assert ranges([9, 10, 11, 13.33, 14], sizes) == "9-11, 13.33-14"
+    assert ranges([15], sizes) == "15"
