@@ -40,7 +40,7 @@ must be CID-keyed, and its post table must be 3.0 (no names).
 --suffix is appended to the family ("Condensed", "Flare") so fontconfig never
 mixes widths or voices in one family.
 
---regular-wght N (at least 100 and below 700; or "auto": measured with
+--regular-wght N (103-697; or "auto": measured with
 fit_weight.py) cuts the Regular at wght N instead of 400 and, unless --no-scale, re-spaces the weights below 700
 linearly (400-700, and the lighter ones from the axis minimum, at least 100,
 to 400) so the family stays evenly stepped; the files are still named as the
@@ -350,9 +350,9 @@ def main(argv=None):
                 print("statics: regular-wght auto: 400 already fits (or nothing does); unchanged")
         else:
             regular = num(a.regular_wght)
-            # from Bold up the re-spaced Medium and SemiBold would reach or pass Bold
-            if not 100 <= regular < 700:
-                sys.exit("statics: --regular-wght must be at least 100 and below 700 (Bold)")
+            # nearer to 100 or 700 the re-spaced weights round to the same wght
+            if not 103 <= regular <= 697:
+                sys.exit("statics: --regular-wght must be 103-697 (between Thin and Bold)")
         if regular and 400 not in weights:
             weights = [400] + weights
     os.makedirs(a.outdir, exist_ok=True)

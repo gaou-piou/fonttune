@@ -1,4 +1,5 @@
 """statics: axis pins."""
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -392,19 +393,21 @@ def test_cff2_static_is_hinted_like_the_instance(tmp_path):
     assert not off, off
 
 
-@pytest.mark.parametrize("wght", ["99", "700", "800"])
-def test_regular_wght_must_stay_below_bold(tmp_path, wght):
-    """From Bold up the re-spaced Medium and SemiBold would be as heavy as Bold or heavier."""
+@pytest.mark.parametrize("wght", ["99", "102", "698", "700", "800"])
+def test_regular_wght_outside_the_distinct_range_is_refused(tmp_path, wght):
+    """Nearer to the ends the re-spaced weights round to the same wght (699 gave a
+    Medium equal to Regular and a SemiBold equal to Bold)."""
     vf = variable(tmp_path / "v.ttf")
     r = subprocess.run([sys.executable, "-I", str(STEP), "-o", str(tmp_path / "out"),
                         "--family", "T", "--regular-wght", wght, str(vf)],
                        capture_output=True, text=True)
-    assert r.returncode != 0 and "at least 100 and below 700" in r.stderr, r.stdout + r.stderr
+    assert r.returncode != 0 and "must be 103-697" in r.stderr, r.stdout + r.stderr
     assert not (tmp_path / "out").exists()
 
 
-def test_regular_wght_just_below_bold(tmp_path):
-    from fontTools.ttLib import TTFont
+@pytest.mark.parametrize("wght", ["103", "697"])
+def test_regular_wght_at_the_ends_keeps_every_weight_distinct(tmp_path, wght):
     vf = variable(tmp_path / "v.ttf")
-    _, statics = cut(tmp_path, vf, "--weights", "400 700", "--regular-wght", "699")
-    assert sorted(TTFont(p)["OS/2"].usWeightClass for p in statics) == [400, 700]
+    r, _ = cut(tmp_path, vf, "--weights", "100 200 300 400 500 600 700", "--regular-wght", wght)
+    cuts = [float(c) for c in re.findall(r"\(wght ([0-9.]+)\)", r.stdout)]
+    assert len(cuts) == 7 and cuts == sorted(set(cuts)), r.stdout
