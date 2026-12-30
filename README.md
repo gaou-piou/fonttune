@@ -228,7 +228,9 @@ then still darkens the font, and the build log says by about how much.
 Subpixel or grayscale antialiasing and the pixel size remain the program's choice. Darkening fades
 out at large sizes and the drawn weight does not, so headings come out bolder than before. CFF2
 fonts and collections (`.ttc`) are left as they are. It measures through python-freetype-py. Where stem darkening is off (FreeType's default), baking makes the text bolder
-in every program. `darken` refuses a font with the weight already drawn in.
+in every program. `darken` refuses a font with the weight already drawn in, and the step does not
+bake it twice: a baked TrueType font says so in its version string (`fonttune: darkening baked`),
+whatever units per em it ended up with.
 
 ## Stem darkening: `darken`
 

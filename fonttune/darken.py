@@ -186,13 +186,25 @@ def report(fonts, curve, sizes, text=TEXT, cff=True):
     return rows
 
 
+BAKED = "fonttune: darkening baked"     # bake_darkening ends the version string of a TrueType font so
+
+
+def version_strings(font):
+    """The nameID 5 records of an open TTFont."""
+    return [r for r in font["name"].names if r.nameID == 5] if "name" in font else []
+
+
+def marked(font):
+    return any(BAKED in r.toUnicode() for r in version_strings(font))
+
+
 def baked(font):
-    """True when bake_darkening has been here: a CFF stem width of a whole em, or a TrueType
-    font so fine that FreeType's darkening does not reach it."""
+    """True when bake_darkening has been here: a CFF stem width of a whole em; a TrueType
+    font it marked, or one so fine that FreeType's darkening does not reach it."""
     from fontTools.ttLib import TTFont
     with TTFont(font, lazy=True, fontNumber=0) as f:
         if "CFF " not in f:
-            return "glyf" in f and f["head"].unitsPerEm >= 8000
+            return "glyf" in f and (f["head"].unitsPerEm >= 8000 or marked(f))
         top = f["CFF "].cff[0]
         privates = [d.Private for d in top.FDArray] if hasattr(top, "FDArray") else [top.Private]
         return any((getattr(p, "StdVW", None) or 0) >= f["head"].unitsPerEm for p in privates)

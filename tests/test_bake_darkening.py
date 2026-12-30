@@ -843,3 +843,43 @@ def test_a_shape_inside_a_counter_gets_bolder_whichever_way_it_turns(tmp_path, m
     original, copy, _ = baked(tmp_path)
     outer, counter, inner = (b - a for a, b in zip(contours(original, "D"), contours(copy, "D")))
     assert outer > 10 and inner == outer and counter == -outer, (outer, counter, inner)
+
+
+# --- a baked font is known as such, at whatever units per em it got ----------------------
+
+def baked_below_8000(tmp_path, *args):
+    path = make_ttf(tmp_path / "t.ttf", wide=True)
+    font = TTFont(path)
+    font["glyf"]["dash"].coordinates.scale((2.5, 1))             # 12500 units wide: 2.56 x at most
+    font["glyf"]["dash"].recalcBounds(font["glyf"])
+    font.save(path)
+    r = run("--ppem", "14.67", *args, path)
+    assert r.returncode == 0 and TTFont(path)["head"].unitsPerEm < 8000, r.stdout + r.stderr
+    return path
+
+
+@pytest.mark.parametrize("args", [(), ("--no-weight",)])
+def test_darken_refuses_a_baked_truetype_below_8000_units(tmp_path, args):
+    path = baked_below_8000(tmp_path, *args)
+    assert darken.baked(str(path))
+    r = fonttune_cli("darken", "--ppem", "14.67", path)
+    assert r.returncode == 2 and "baked in" in r.stderr, r.stdout + r.stderr
+
+
+def test_a_baked_truetype_below_8000_units_is_not_baked_again(tmp_path):
+    path = baked_below_8000(tmp_path)
+    before = path.read_bytes()
+    r = run("--ppem", "14.67", path)
+    assert r.returncode == 0 and "already" in r.stdout and path.read_bytes() == before, r.stdout
+
+
+def test_an_untouched_font_is_not_taken_for_a_baked_one(tmp_path):
+    assert not darken.baked(str(make_ttf(tmp_path / "t.ttf")))
+
+
+@pytest.mark.skipif(not shutil.which("ttfautohint"), reason="needs ttfautohint")
+def test_hinting_keeps_the_mark_of_a_baked_font(tmp_path):
+    path = baked_below_8000(tmp_path)
+    hinted = tmp_path / "h.ttf"
+    r = subprocess.run(["ttfautohint", "--symbol", str(path), str(hinted)], capture_output=True, text=True)
+    assert r.returncode == 0 and darken.baked(str(hinted)), r.stderr

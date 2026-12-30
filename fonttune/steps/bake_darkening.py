@@ -69,7 +69,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from freetype.ft_enums import FT_LOAD_RENDER  # noqa: E402
 from freetype.ft_structs import FT_Face, FT_GlyphSlot  # noqa: E402
 
-from fonttune.darken import renderer  # noqa: E402
+from fonttune.darken import BAKED, marked, renderer, version_strings  # noqa: E402
 from fonttune.ftrender import MODES  # noqa: E402
 
 STOCK = [500, 400, 1000, 275, 1667, 275, 2333, 0]     # FreeType's darkening curve
@@ -649,8 +649,22 @@ def widen_truetype(font, amount):
         font["hmtx"].metrics[name] = (advance, getattr(glyf[name], "xMin", 0))
 
 
+def mark(font):
+    """Say in the version string that the font was baked: its units per em may not tell
+    (darken.baked)."""
+    if "name" not in font:
+        return
+    records = version_strings(font)
+    for record in records:
+        record.string = f"{record.toUnicode()}; {BAKED}"
+    if not records:
+        font["name"].setName(f"Version {font['head'].fontRevision:.3f}; {BAKED}", 5, 3, 1, 0x409)
+
+
 def bake_truetype(path, font, ppem, dark, plain, weight, hint_follows):
     upm = font["head"].unitsPerEm
+    if marked(font):
+        return "already baked"
     if upm >= IMMUNE_UPM:
         return f"already darkening-proof ({upm} units per em), left as it is"
     variable = "fvar" in font
@@ -677,6 +691,7 @@ def bake_truetype(path, font, ppem, dark, plain, weight, hint_follows):
         line += ", so FreeType's darkening barely reaches it"
     if new < TARGET_UPM:
         line += f" (some values are too large for {TARGET_UPM})"
+    mark(font)
     if not weight:
         font.save(path)
         return line + "; no weight added"
