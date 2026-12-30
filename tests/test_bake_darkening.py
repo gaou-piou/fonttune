@@ -845,6 +845,23 @@ def test_a_shape_inside_a_counter_gets_bolder_whichever_way_it_turns(tmp_path, m
     assert outer > 10 and inner == outer and counter == -outer, (outer, counter, inner)
 
 
+def block(x0, y0, x1, y1):
+    return [(x0, y0, True), (x0, y1, True), (x1, y1, True), (x1, y0, True)]
+
+
+@pytest.mark.parametrize("part", [
+    block(100, -100, 200, 0),                 # end to end
+    block(50, -100, 300, 0),                  # a wider foot under it
+    block(100, 0, 300, 100),                  # overlapping, one side in common
+    block(200, 0, 300, 100),                  # side by side, no gap
+], ids=["stacked", "foot", "shared-side", "abutting"])
+def test_touching_parts_of_a_letter_do_not_hold_a_stem_back(part):
+    """A letter built from parts that meet is one shape: there is no gap to keep open."""
+    from fonttune.steps.bake_darkening import emboldened
+    moved = emboldened([block(100, 0, 200, 700), part], 50)
+    assert [x for x, _ in moved[:4]] == [75, 75, 225, 225]
+
+
 # --- a baked font is known as such, at whatever units per em it got ----------------------
 
 def baked_below_8000(tmp_path, *args):

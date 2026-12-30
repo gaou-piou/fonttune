@@ -279,7 +279,9 @@ def bounds(contour):
 
 def rooms(contours, moves, half):
     """How far each point may move sideways without a shape closing more than half of its gap
-    to another one (dot and accent, two dots); shapes that already cross are left to merge."""
+    to another one (dot and accent, two dots). Only empty space is a gap: the parts a letter is
+    built from, which cross, overlap or touch, are left to merge."""
+    ink = [(p[:2], q[:2]) for c in contours for p, q in zip(c, c[1:] + c[:1])]
     room = [[half] * len(c) for c in contours]
     boxes = [bounds(c) for c in contours]
     reach = 4 * half
@@ -301,9 +303,10 @@ def rooms(contours, moves, half):
                     (x0, y0), (x1, y1) = b[k][:2], b[m][:2]
                     if y0 != y1 and min(y0, y1) <= y <= max(y0, y1):
                         gap = (x0 + (x1 - x0) * (y - y0) / (y1 - y0) - x) * way
-                        if gap >= 0 and (nearest is None or gap < nearest[0]):
+                        if gap > 1e-9 and (nearest is None or gap < nearest[0]):
                             nearest = gap, k, m
-                if nearest and nearest[0] < reach:          # both sides take a quarter at most
+                if nearest and nearest[0] < reach and not any(      # both sides take a quarter at most
+                        winding(ink, x + way * nearest[0] / 2, y + dy) for dy in (-0.01, 0.01)):
                     room[i][p] = min(room[i][p], nearest[0] / 4)
                     for k in nearest[1:]:
                         room[j][k] = min(room[j][k], nearest[0] / 4)
