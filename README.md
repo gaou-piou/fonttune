@@ -326,6 +326,8 @@ terminal when `STATIC_OPSZ` is unset. With
 land on whole pixels at 16 ppem, measured at the `--axis` pins that are being
 cut (`fonttune fit-weight [--axis TAG=VALUE ...] FONT.ttf` shows the
 table), and the lighter weights are re-spaced to match (those below Regular
-from the axis minimum, at least 100). A requested weight outside the axis is
+from the axis minimum, at least 100). A number given instead of `auto` must be
+at least 100 and below 700: from Bold up, Medium and SemiBold would reach or
+pass it. A requested weight outside the axis is
 skipped, and `statics` says so. Run `fonttune run` on
 the output afterwards.

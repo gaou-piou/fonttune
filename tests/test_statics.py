@@ -390,3 +390,21 @@ def test_cff2_static_is_hinted_like_the_instance(tmp_path):
                if any(abs(a - b) > 1 / 8 for a, b in
                       zip(rr.extent(str(static), ppem, c), rr.extent(str(kept), ppem, c)))]
     assert not off, off
+
+
+@pytest.mark.parametrize("wght", ["99", "700", "800"])
+def test_regular_wght_must_stay_below_bold(tmp_path, wght):
+    """From Bold up the re-spaced Medium and SemiBold would be as heavy as Bold or heavier."""
+    vf = variable(tmp_path / "v.ttf")
+    r = subprocess.run([sys.executable, "-I", str(STEP), "-o", str(tmp_path / "out"),
+                        "--family", "T", "--regular-wght", wght, str(vf)],
+                       capture_output=True, text=True)
+    assert r.returncode != 0 and "at least 100 and below 700" in r.stderr, r.stdout + r.stderr
+    assert not (tmp_path / "out").exists()
+
+
+def test_regular_wght_just_below_bold(tmp_path):
+    from fontTools.ttLib import TTFont
+    vf = variable(tmp_path / "v.ttf")
+    _, statics = cut(tmp_path, vf, "--weights", "400 700", "--regular-wght", "699")
+    assert sorted(TTFont(p)["OS/2"].usWeightClass for p in statics) == [400, 700]
