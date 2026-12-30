@@ -192,7 +192,9 @@ GTK and Firefox can thicken thin stems (FreeType's stem darkening); Chromium and
 do, so one font looks thinner there. `--bake-darkening auto` (the GNOME interface size) or a size
 in px draws that extra weight into the outlines, per font (CFF: per FontDict), by the amount
 FreeType itself adds; `none` only switches darkening off, so every program draws as thin as
-Chromium. In CFF fonts:
+Chromium. Stems are widened sideways only, on the outline's own points: no edge moves further than
+half of the added width (no spikes at sharp joins), shapes drawn the other way round get bolder
+too, and separate shapes (dot and accent) keep at least half of the gap between them. In CFF fonts:
 
 - the vertical stems get wider; heights, advance widths and horizontal hints stay;
 - the font declares a huge `StdVW`, so FreeType stops darkening its vertical stems. It still

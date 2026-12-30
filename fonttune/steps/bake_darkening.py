@@ -13,7 +13,8 @@ What this does, per CFF font
 ----------------------------
   * widens every glyph's vertical stems by the amount that gives the font at
     --ppem the ink FreeType's darkening gives it now (found by rendering with the
-    system FreeType, per FontDict);
+    system FreeType, per FontDict). No edge moves further than half of it, and separate shapes
+    (dot and accent) keep at least half of the gap between them;
   * declares a stem width (StdVW) so large that FreeType no longer darkens the
     vertical stems. Horizontal stems it still darkens, whatever the font says: the
     widening is chosen so that both kinds of program land around today's weight;
@@ -66,7 +67,7 @@ from fontTools.ttLib.scaleUpem import scale_upem
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from freetype.ft_enums import FT_LOAD_RENDER  # noqa: E402
-from freetype.ft_structs import FT_Face, FT_GlyphSlot, FT_Outline, FT_Vector  # noqa: E402
+from freetype.ft_structs import FT_Face, FT_GlyphSlot  # noqa: E402
 
 from fonttune.darken import renderer  # noqa: E402
 from fonttune.ftrender import MODES  # noqa: E402
@@ -185,56 +186,168 @@ def area(contour):
     return sum(x0 * y1 - x1 * y0 for (x0, y0, _), (x1, y1, _) in zip(contour, contour[1:] + contour[:1]))
 
 
-def against_the_outline(contours):
-    """Indexes of the contours of separate shapes drawn the wrong way round. FreeType decides
-    the direction once per glyph, so such a shape (Nerd Fonts icons) would get thinner.
-
-    Contours whose boxes meet form one shape, with its counters and crossing strokes; a shape
-    is turned as a whole, when its largest contour runs against the glyph."""
-    boxes = [(min(x for x, _, _ in c), min(y for _, y, _ in c),
-              max(x for x, _, _ in c), max(y for _, y, _ in c)) for c in contours]
-    areas = [area(c) for c in contours]
-    total = sum(areas)
-    left, flip = set(range(len(contours))), set()
-    while left:
-        shape = [left.pop()]
-        for i in shape:                                   # grows while it is walked
-            a0, b0, a1, b1 = boxes[i]
-            near = {j for j in left if boxes[j][0] <= a1 and a0 <= boxes[j][2]
-                    and boxes[j][1] <= b1 and b0 <= boxes[j][3]}
-            left -= near
-            shape += near
-        if areas[max(shape, key=lambda i: abs(areas[i]))] * total < 0:
-            flip.update(shape)
-    return flip
+def winding(edges, x, y):
+    turns = 0
+    for (x0, y0), (x1, y1) in edges:
+        if (y0 <= y) != (y1 <= y) and x0 + (x1 - x0) * (y - y0) / (y1 - y0) > x:
+            turns += 1 if y1 > y0 else -1
+    return turns
 
 
-def emboldened(lib, contours, amount, off_tag=2):
-    """contours ([[(x, y, on curve)]], font units) with vertical stems amount wider and the
-    same centre, by FreeType's own emboldening."""
-    flip = against_the_outline(contours)
-    turned = [c[::-1] if i in flip else c for i, c in enumerate(contours)]
-    points = [p for c in turned for p in c]
-    if not points:
-        return []
-    vectors = (FT_Vector * len(points))(*((round(x * 64), round(y * 64)) for x, y, _ in points))
-    tags = (ctypes.c_ubyte * len(points))(*(1 if on else off_tag for _, _, on in points))
-    ends, total = [], 0
-    for c in turned:
-        total += len(c)
-        ends.append(total - 1)
-    outline = FT_Outline(len(ends), len(points), vectors, tags, (ctypes.c_short * len(ends))(*ends), 0)
-    lib.FT_Outline_EmboldenXY(ctypes.byref(outline), round(amount * 64), 0)
-    moved = [(round(v.x / 64 - amount / 2), round(v.y / 64)) for v in vectors]
-    out, start = [], 0
-    for i, c in enumerate(turned):
-        part = moved[start:start + len(c)]
-        out += part[::-1] if i in flip else part
-        start += len(c)
+def ink_sides(contours):
+    """Per contour, +1 for ink on the left of its travel and -1 for ink on the right: what the
+    nonzero rule fills beside its longest edges. FreeType decides it once per glyph, so a shape
+    drawn the other way round (Nerd Fonts icons) would get thinner."""
+    edges = [[(a[:2], b[:2]) for a, b in zip(c, c[1:] + c[:1]) if a[:2] != b[:2]] for c in contours]
+    all_edges = [e for es in edges for e in es]
+    usual = 1 if sum(area(c) for c in contours) > 0 else -1
+    sides = []
+    for es in edges:
+        vote = 0.0
+        for (x0, y0), (x1, y1) in sorted(es, key=lambda e: -math.dist(*e))[:12]:
+            length = math.dist((x0, y0), (x1, y1))
+            x, y = (x0 + x1) / 2, (y0 + y1) / 2
+            nx, ny = (y0 - y1) / length / 8, (x1 - x0) / length / 8     # to the left
+            left, right = winding(all_edges, x + nx, y + ny), winding(all_edges, x - nx, y - ny)
+            if bool(left) != bool(right):
+                vote += length if left else -length
+        sides.append(usual if not vote else 1 if vote > 0 else -1)
+    return sides
+
+
+def unit_steps(contour, i):
+    """The unit vectors into and out of point i and their lengths, past points that sit on it;
+    None for a contour that is one spot."""
+    x, y = contour[i][:2]
+    out = []
+    for step in (-1, 1):
+        for k in range(1, len(contour)):
+            px, py = contour[(i + step * k) % len(contour)][:2]
+            if (px, py) != (x, y):
+                dx, dy = (x - px, y - py) if step < 0 else (px - x, py - y)
+                length = math.hypot(dx, dy)
+                out.append((dx / length, dy / length, length))
+                break
+    return out if len(out) == 2 else None
+
+
+def shifts(contour, side, half):
+    """[(dx, dy)] per point for stems 2 x half wider; side: +1 for ink left of the travel.
+
+    This is the dilation of the shape by a horizontal segment, on the points it has: no edge
+    moves sideways further than half, so no join can spike."""
+    out = []
+    for i in range(len(contour)):
+        steps = unit_steps(contour, i)
+        if not steps:
+            out.append((0.0, 0.0))
+            continue
+        (ax, ay, before), (bx, by, after) = steps
+        n1, n2 = side * ay, side * by           # the outward normals' x
+        dot = ax * bx + ay * by
+        if n1 * n2 >= 0 or min(abs(n1), abs(n2)) <= 1e-3:       # both edges go the same way
+            v = (n1 + n2) / (1 + dot) if dot > -1 + 1e-9 else 0.0
+            out.append((half * max(-1.0, min(1.0, v)), 0.0))
+        elif side * (ax * by - ay * bx) < 0:    # concave, edges moving apart or together
+            # where the two moved edges meet: along both, which moves the join up or down
+            det = bx * ay - ax * by
+            if abs(det) <= 1e-9:
+                out.append((0.0, 0.0))
+                continue
+            s1, s2 = math.copysign(1, n1), math.copysign(1, n2)
+            t = -(s2 - s1) * half * by / det
+            r = -(s2 - s1) * half * ay / det
+            keep = min(1.0, before / 2 / abs(t) if t else 1.0, after / 2 / abs(r) if r else 1.0)
+            out.append((keep * max(-half, min(half, s1 * half + t * ax)), keep * t * ay))
+        else:                                   # a convex tip: the steeper edge leads
+            out.append((half * (n1 ** 3 + n2 ** 3) / (abs(n1) ** 3 + abs(n2) ** 3), 0.0))
     return out
 
 
-def widen(lib, strings, name, amount):
+def crosses(a, b, c, d):
+    """Whether segments ab and cd cross (touching does not count)."""
+    def turn(p, q, r):
+        v = (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0])
+        return (v > 0) - (v < 0)
+    return turn(a, b, c) * turn(a, b, d) < 0 and turn(c, d, a) * turn(c, d, b) < 0
+
+
+def bounds(contour):
+    xs, ys = [p[0] for p in contour], [p[1] for p in contour]
+    return min(xs), min(ys), max(xs), max(ys)
+
+
+def rooms(contours, moves, half):
+    """How far each point may move sideways without a shape closing more than half of its gap
+    to another one (dot and accent, two dots); shapes that already cross are left to merge."""
+    room = [[half] * len(c) for c in contours]
+    boxes = [bounds(c) for c in contours]
+    reach = 4 * half
+    for i, a in enumerate(contours):
+        for j, b in enumerate(contours):
+            (a0, b0, a1, b1), (c0, d0, c1, d1) = boxes[i], boxes[j]
+            if i == j or b1 < d0 or d1 < b0 or a1 + reach < c0 or c1 + reach < a0:
+                continue
+            edges = [(k, (k + 1) % len(b)) for k in range(len(b))]
+            if any(crosses(a[p - 1], a[p], b[k], b[m]) for p in range(len(a)) for k, m in edges):
+                continue
+            for p, point in enumerate(a):
+                x, y = point[:2]
+                if not moves[i][p][0]:
+                    continue
+                way = math.copysign(1, moves[i][p][0])
+                nearest = None
+                for k, m in edges:
+                    (x0, y0), (x1, y1) = b[k][:2], b[m][:2]
+                    if y0 != y1 and min(y0, y1) <= y <= max(y0, y1):
+                        gap = (x0 + (x1 - x0) * (y - y0) / (y1 - y0) - x) * way
+                        if gap >= 0 and (nearest is None or gap < nearest[0]):
+                            nearest = gap, k, m
+                if nearest and nearest[0] < reach:          # both sides take a quarter at most
+                    room[i][p] = min(room[i][p], nearest[0] / 4)
+                    for k in nearest[1:]:
+                        room[j][k] = min(room[j][k], nearest[0] / 4)
+    return room
+
+
+def unloop(old, new, half):
+    """Collapse each small loop the moves made at a join (a swallowtail) onto the point where
+    it crosses itself; the points stay."""
+    count, new = len(new), list(new)
+    for span in range(2, min(8, count - 1)):
+        for i in range(count):
+            j = (i + span) % count
+            a, b, c, d = new[i], new[(i + 1) % count], new[j], new[(j + 1) % count]
+            if not crosses(a, b, c, d) or crosses(old[i], old[(i + 1) % count], old[j], old[(j + 1) % count]):
+                continue
+            t = (((c[0] - a[0]) * (d[1] - c[1]) - (c[1] - a[1]) * (d[0] - c[0]))
+                 / ((b[0] - a[0]) * (d[1] - c[1]) - (b[1] - a[1]) * (d[0] - c[0])))
+            x, y = a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])
+            inner = [(i + k) % count for k in range(1, span + 1)]
+            if all(math.hypot(new[k][0] - x, new[k][1] - y) <= 4 * half and abs(x - old[k][0]) <= half + 0.5
+                   for k in inner):
+                for k in inner:
+                    new[k] = round(x), round(y)
+    return new
+
+
+def emboldened(contours, amount):
+    """contours ([[(x, y, on curve)]]) with vertical stems amount wider and the same centre;
+    -> the moved points of all contours, rounded, in order.
+
+    FT_Outline_EmboldenXY is not used: it moves a join as far as the miter goes, so sharp
+    ones spike, and it lets neighbouring shapes run into each other."""
+    half = amount / 2
+    moves = [shifts(c, side, half) for c, side in zip(contours, ink_sides(contours))]
+    out = []
+    for contour, move, room in zip(contours, moves, rooms(contours, moves, half)):
+        new = [(round(x + max(-limit, min(limit, dx))), round(y + dy * (limit / half if half else 0)))
+               for (x, y, _), (dx, dy), limit in zip(contour, move, room)]
+        out += unloop(contour, new, half)
+    return out
+
+
+def widen(strings, name, amount):
     """Widen the stems of one glyph. -> False for a seac glyph, which is kept."""
     charstring = strings[name]
     charstring.decompile()
@@ -249,7 +362,7 @@ def widen(lib, strings, name, amount):
             contours[-1].append((*value[0], True))
         elif kind == "curve":
             contours[-1] += [(*value[0], False), (*value[1], False), (*value[2], True)]
-    moved = iter(emboldened(lib, contours, amount))
+    moved = iter(emboldened(contours, amount))
     log = []
     for kind, value in record.log:
         if kind in ("move", "line", "curve"):
@@ -271,6 +384,18 @@ def stock_curve(driver="cff"):
     return values if len(values) == 8 else STOCK
 
 
+def widen_slot(outline, amount):
+    """emboldened() on a loaded FreeType outline (26.6 pixels), so that what is measured is
+    what gets drawn."""
+    contours, start = [], 0
+    for k in range(outline.n_contours):
+        end = outline.contours[k]
+        contours.append([(outline.points[i].x, outline.points[i].y, True) for i in range(start, end + 1)])
+        start = end + 1
+    for i, (x, y) in enumerate(emboldened(contours, amount)):
+        outline.points[i].x, outline.points[i].y = x, y
+
+
 def ink(r, path, ppem, glyphs, amount=0.0):
     """Coverage of the glyph ids, widened by amount px after hinting."""
     face = FT_Face()
@@ -284,7 +409,7 @@ def ink(r, path, ppem, glyphs, amount=0.0):
                 continue
             slot = face.contents.glyph
             if amount:
-                r.lib.FT_Outline_EmboldenXY(ctypes.byref(slot.contents.outline), round(amount * 64), 0)
+                widen_slot(slot.contents.outline, amount * 64)
             if r.lib.FT_Render_Glyph(slot, 0):
                 continue
             b = slot.contents.bitmap
@@ -398,7 +523,6 @@ def match_heights(dark, plain, path, ppem, sizes, tmp):
 
 def add_ft_calls(r):
     """The calls Renderer does not declare."""
-    r.lib.FT_Outline_EmboldenXY.argtypes = [ctypes.POINTER(FT_Outline), ctypes.c_long, ctypes.c_long]
     r.lib.FT_Render_Glyph.argtypes = [FT_GlyphSlot, ctypes.c_int]
 
 
@@ -507,7 +631,7 @@ def rescaled(path, upm, lowest):
     return None
 
 
-def widen_truetype(lib, font, amount):
+def widen_truetype(font, amount):
     """Widen the stems of every simple glyph; composites are made of them."""
     glyf = font["glyf"]
     for name in glyf.keys():
@@ -518,7 +642,7 @@ def widen_truetype(lib, font, amount):
         for end in glyph.endPtsOfContours:
             contours.append([(*glyph.coordinates[i], bool(glyph.flags[i] & 1)) for i in range(start, end + 1)])
             start = end + 1
-        for i, point in enumerate(emboldened(lib, contours, amount, off_tag=0)):
+        for i, point in enumerate(emboldened(contours, amount)):
             glyph.coordinates[i] = point
     for name, (advance, _) in list(font["hmtx"].metrics.items()):
         glyf[name].recalcBounds(glyf)
@@ -563,7 +687,7 @@ def bake_truetype(path, font, ppem, dark, plain, weight, hint_follows):
         amount = amount_for(dark, plain, path, prepared, ppem, sample(font, order), new)
     if amount < 1:
         return f"FreeType does not thicken this font at {ppem:g} px, left as it is"
-    widen_truetype(plain.lib, font, amount)
+    widen_truetype(font, amount)
     font.save(path)
     return line + f"; stems {amount:.0f} units wider (FreeType's darkening at {ppem:g} px)"
 
@@ -614,7 +738,7 @@ def bake(path, ppem, dark, plain, all_sizes=False, weight=True, hint_follows=Fal
             return f"FreeType does not thicken this font at {ppem:g} px, left as it is"
         for (_, names), amount in zip(todo, amounts):
             for name in names:
-                kept += not widen(plain.lib, strings, name, amount)
+                kept += not widen(strings, name, amount)
     glyphs = font.getGlyphSet()
     for name, (advance, lsb) in list(font["hmtx"].metrics.items()):
         pen = BoundsPen(glyphs)

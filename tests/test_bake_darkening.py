@@ -734,3 +734,112 @@ def test_rescaling_scales_pclt_and_drops_the_signature(tmp_path):
         assert struct.unpack_from(">HH", data, 8) == (9600, 8000)
         assert struct.unpack_from(">H", data, 16) == (11200,)
         assert "DSIG" not in t and "FFTM" in t
+
+
+# --- the offset itself: no spikes, no crossings, separate shapes stay separate ----------
+
+def polygon(pen, *points):
+    pen.moveTo(points[0])
+    for p in points[1:]:
+        pen.lineTo(p)
+    pen.closePath()
+
+
+def chevron(pen):
+    """A sharp concave join and a sharp tip, as in braces, xi and <."""
+    polygon(pen, (100, 700), (900, 0), (900, 160), (340, 700), (900, 1240), (900, 1400))
+
+
+def spur(pen):
+    """The superior n of Akt (OFL), twice the size: a shoulder leaving a stem at an acute join."""
+    pen.moveTo((116, 800))
+    for point in ((116, 1400), (276, 1400), (276, 1332)):
+        pen.lineTo(point)
+    pen.qCurveTo((298, 1358), (356, 1396), (426, 1416), (468, 1416))
+    pen.lineTo((476, 1416))
+    pen.qCurveTo((540, 1416), (656, 1368), (728, 1266), (728, 1184))
+    for point in ((728, 800), (568, 800), (568, 1148)):
+        pen.lineTo(point)
+    pen.qCurveTo((568, 1208), (496, 1264), (432, 1264))
+    pen.lineTo((424, 1264))
+    pen.qCurveTo((388, 1264), (320, 1240), (276, 1174), (276, 1112))
+    pen.lineTo((276, 800))
+    pen.closePath()
+
+
+def close_dots(pen):
+    """Two dots closer than the stems get wider."""
+    rect(pen, 100, 1200, 260, 1360)
+    rect(pen, 272, 1200, 432, 1360)
+
+
+def on_points(path, glyph):
+    """[[(x, y)] per contour] of every point of the outline."""
+    font = TTFont(path)
+    pen = RecordingPen()
+    font.getGlyphSet()[glyph].draw(pen)
+    out = []
+    for op, points in pen.value:
+        if op == "moveTo":
+            out.append([])
+        out[-1] += points
+    return out
+
+
+def growth(original, copy):
+    """How much wider the step made the stem of l."""
+    (x0, _, x1, _), (a0, _, a1, _) = outline(original, "l")[0], outline(copy, "l")[0]
+    return (a1 - a0) - (x1 - x0)
+
+
+@pytest.mark.parametrize("shape", [chevron, spur, ring])
+def test_no_point_moves_further_than_a_stem_edge(tmp_path, monkeypatch, shape):
+    """Widening by a segment moves no edge further than half of it: more is a spike."""
+    monkeypatch.setitem(GLYPHS, "B", (shape, []))
+    original, copy, _ = baked(tmp_path)
+    half = growth(original, copy) / 2
+    before, after = on_points(original, "B"), on_points(copy, "B")
+    assert [len(c) for c in before] == [len(c) for c in after]           # point compatible
+    worst = max(abs(a[0] - b[0]) for c, d in zip(before, after) for a, b in zip(c, d))
+    assert worst <= half + 1, (worst, half)
+
+
+def crossing_edges(contour):
+    def side(p, q, r):
+        v = (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0])
+        return (v > 0) - (v < 0)
+    edges = [(a, b) for a, b in zip(contour, contour[1:] + contour[:1]) if a != b]
+    return [(a, b, c, d) for i, (a, b) in enumerate(edges) for c, d in edges[i + 2:]
+            if side(a, b, c) * side(a, b, d) < 0 and side(c, d, a) * side(c, d, b) < 0]
+
+
+@pytest.mark.parametrize("shape", [chevron, spur])
+def test_widening_draws_no_loops(tmp_path, monkeypatch, shape):
+    monkeypatch.setitem(GLYPHS, "B", (shape, []))
+    _, copy, _ = baked(tmp_path)
+    for contour in on_points(copy, "B"):
+        assert not crossing_edges(contour), crossing_edges(contour)
+
+
+def test_separate_shapes_do_not_merge(tmp_path, monkeypatch):
+    monkeypatch.setitem(GLYPHS, "B", (close_dots, []))
+    original, copy, _ = baked(tmp_path)
+    assert growth(original, copy) > 12                                  # wider than the gap
+    left, right = on_points(copy, "B")
+    assert min(x for x, _ in right) - max(x for x, _ in left) >= 6
+
+
+def island(pen):
+    """A frame with a shape in its counter drawn like the counter (Nerd Fonts codicons): the
+    nonzero rule still fills it."""
+    pen.moveTo((0, 0)); pen.lineTo((0, 1400)); pen.lineTo((1000, 1400)); pen.lineTo((1000, 0))
+    pen.closePath()                                               # the outline, clockwise
+    rect(pen, 150, 150, 850, 1250)                                # the counter
+    rect(pen, 400, 500, 600, 900)                                 # the island
+
+
+def test_a_shape_inside_a_counter_gets_bolder_whichever_way_it_turns(tmp_path, monkeypatch):
+    monkeypatch.setitem(GLYPHS, "D", (island, []))
+    original, copy, _ = baked(tmp_path)
+    outer, counter, inner = (b - a for a, b in zip(contours(original, "D"), contours(copy, "D")))
+    assert outer > 10 and inner == outer and counter == -outer, (outer, counter, inner)
