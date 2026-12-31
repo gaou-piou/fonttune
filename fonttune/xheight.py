@@ -66,7 +66,7 @@ def table(font, sizes, mode="slight", r=None, scale=1.0):
 
 NEAR = 0.5   # pt: how far from the interface size a size is still worth recommending
 STEP = 0.1   # pt: how finely the sizes around it are tried
-SCAN = 3     # pt: how far from it the nearest clean size is looked for
+SCAN = 3     # pt: how far from it a clean size is looked for, at least
 
 
 def off(dx, dr):
@@ -165,7 +165,8 @@ def main(argv=None):
             at = [row for row in rows if abs(row[0] - now) < 0.01] or table(f, [now], a.mode, r, scale)
             if not ok(*at[0][3:5]):
                 now_pt = round(now * 72 / 96 / scale, 2)
-                k = round(SCAN / STEP)
+                # as far as the nearest listed clean size, so that none closer is missed
+                k = round(max(SCAN, min((abs(c - now_pt) for c in clean), default=0)) / STEP)
                 by = [p for p in (round(now_pt + i * STEP, 2) for i in range(-k, k + 1))
                       if 1 <= p * 96 / 72 * scale < 10000]
                 fine = [(p, row[3], row[4]) for p, row in zip(by, table(

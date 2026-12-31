@@ -1318,3 +1318,25 @@ def test_advice_does_not_promise_a_trak_table_that_a_patcher_drops(trak):
     state = {"firefox": {}, "chromium_flag_files": [], "gtk": {}, "rendering": "automatic"}
     text = " ".join(advice.render({**DEFAULTS, "trak": trak}, hs="slight", state=state).split())
     assert "FontForge" in text and "Nerd Fonts" in text, text
+
+
+def test_xheight_names_the_nearest_clean_size_beyond_the_scan(tmp_path, monkeypatch, capsys):
+    """Clean only at 12.5 pt (listed) and 20.8 pt: in use at 24 pt, 20.8 is the nearest."""
+    font = "/usr/share/fonts/Adwaita/AdwaitaSans-Regular.ttf"
+    if not Path(font).is_file():
+        pytest.skip("needs Adwaita Sans")
+    pytest.importorskip("freetype")
+    sys.path.insert(0, str(BIN.parent.parent))
+    from fonttune import system, xheight
+
+    def table(font, sizes, mode, r, scale=1.0):
+        off = {round(12.5 * 96 / 72, 2): 0.0, round(20.8 * 96 / 72, 2): 0.0}
+        return [(p, 8.0, 8.0, off.get(p, 0.05), 0.0) for p in sizes]
+
+    monkeypatch.setattr(xheight, "table", table)
+    monkeypatch.setattr(system, "text_scale", lambda: 1.0)
+    monkeypatch.setattr(system, "usage_sizes", lambda: {})
+    monkeypatch.setattr(system, "usage_pt", lambda family, usage: (24.0, "interface font"))
+    xheight.main(["--pt", "12.5", font])
+    out = " ".join(capsys.readouterr().out.split())
+    assert "stay at 24 pt" in out and "20.8 pt, 3.2 pt away" in out, out
