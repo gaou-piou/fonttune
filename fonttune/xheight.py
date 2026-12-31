@@ -148,7 +148,7 @@ def main(argv=None):
                 continue
             try:
                 rows = table(f, sizes, a.mode, r, scale)
-            except ValueError as e:
+            except Exception as e:  # noqa: BLE001 - the other fonts still get their table
                 print(f"  skipped: {e}\n")
                 continue
             measured += 1

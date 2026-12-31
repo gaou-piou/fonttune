@@ -1393,3 +1393,68 @@ def test_report_darken_skips_baked_fonts(tmp_path, monkeypatch, capsys):
     assert calls["darken"] == [plain, "--ink", "2.5"]
     calls, out = _reports(monkeypatch, capsys, {"darken": "2.5"}, [baked])
     assert "darken" not in calls and "skipped" in out and "baked" in out, out
+
+
+def test_report_darken_without_freetype_does_not_stop_the_build(tmp_path, monkeypatch, capsys):
+    font = _named_font(tmp_path, "A", "Regular")
+    monkeypatch.setitem(sys.modules, "fonttune.darken", None)   # its import raises
+    calls, _ = _reports(monkeypatch, capsys, {"darken": "2.5"}, [font])
+    assert calls["darken"] == [font, "--ink", "2.5"]   # _call then says why it is skipped
+
+
+def test_report_xheight_leaves_out_what_freetype_cannot_read(tmp_path, monkeypatch, capsys):
+    pytest.importorskip("freetype")
+    sys.path.insert(0, str(BIN.parent.parent))
+    from fonttune import ftrender
+
+    good = _named_font(tmp_path, "A", "Regular")
+    emoji = _named_font(tmp_path, "Emoji", "Regular")
+    monkeypatch.setattr(ftrender.Renderer, "unreadable",
+                        lambda self, f: "bitmap font" if f == emoji else "")
+    calls, out = _reports(monkeypatch, capsys, {"xheight": True}, [good, emoji])
+    assert calls["xheight"] == [good, "--mode", "slight"] and "bitmap font" in out, out
+    calls, out = _reports(monkeypatch, capsys, {"xheight": True}, [emoji])
+    assert "xheight" not in calls and "bitmap font" in out, out
+
+
+def test_report_prefers_the_normal_width(tmp_path):
+    from fontTools.ttLib import TTFont
+    sys.path.insert(0, str(BIN.parent.parent))
+    from fonttune import report
+
+    condensed = _named_font(tmp_path, "A", "CondensedRegular")
+    normal = _named_font(tmp_path, "A", "Regular")
+    with TTFont(condensed) as t:
+        t["OS/2"].usWidthClass = 3
+        t.save(condensed)
+    assert report.regular([condensed, normal]) == normal
+
+
+def test_report_says_nothing_about_families_it_did_measure(tmp_path, monkeypatch, capsys):
+    many = [_named_font(tmp_path, f"SF Pro {i}", "Regular") for i in range(9)]
+    calls, out = _reports(monkeypatch, capsys, {"xheight": True}, many, used=["SF Pro"])
+    assert len(calls["xheight"]) == 9 + 2 and "not measured" not in out, out
+    many = [_named_font(tmp_path, f"F{i:02}", "Regular") for i in range(10)]
+    _, out = _reports(monkeypatch, capsys, {"xheight": True}, many)
+    assert "GNOME uses none of them" in out, out
+
+
+def test_report_darken_warns_when_some_fonts_are_baked(tmp_path, monkeypatch, capsys):
+    baked = _named_font(tmp_path, "A", "Regular", upm=16000)
+    plain = _named_font(tmp_path, "B", "Regular")
+    _, out = _reports(monkeypatch, capsys, {"darken": "2.5"}, [baked, plain])
+    assert "twice" in out, out
+    _, out = _reports(monkeypatch, capsys, {"darken": "2.5"}, [plain])
+    assert "twice" not in out, out
+
+
+def test_report_prints_why_a_report_gave_up(monkeypatch, capsys):
+    sys.path.insert(0, str(BIN.parent.parent))
+    from fonttune import darken, report
+
+    def main(argv):
+        raise SystemExit("darken: no 'o' to measure in X")
+
+    monkeypatch.setattr(darken, "main", main)
+    report._call("darken", "darken", [])
+    assert "no 'o' to measure" in capsys.readouterr().out

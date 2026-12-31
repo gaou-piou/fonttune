@@ -6,6 +6,7 @@ xheight measures each family's upright closest to Regular (that is the one text
 is mostly drawn with); darken, whose curve is for the whole system, one such
 font that has no darkening baked in.
 """
+import os
 import sys
 
 from fontTools.ttLib import TTFont
@@ -14,15 +15,15 @@ from .outlines import is_collection
 
 
 def regular(fonts):
-    """The upright font whose usWeightClass is closest to 400."""
+    """The upright font whose usWeightClass is closest to 400, of normal width on a tie."""
     def key(f):
         try:
             with TTFont(f, lazy=True, fontNumber=0) as t:
                 os2 = t["OS/2"]
                 italic = bool(os2.fsSelection & 1) or t["post"].italicAngle != 0
-                return (italic, abs(os2.usWeightClass - 400), str(f))
+                return (italic, abs(os2.usWeightClass - 400), abs(os2.usWidthClass - 5), str(f))
         except Exception:  # noqa: BLE001 - unreadable fonts go last
-            return (True, 10 ** 6, str(f))
+            return (True, 10 ** 6, 10, str(f))
     return min(fonts, key=key)
 
 
@@ -43,24 +44,47 @@ def families(fonts):
     return {name: regular(found[name]) for name in sorted(found)}
 
 
+def readable(fonts):
+    """fonts without those FreeType cannot measure (bitmap emoji...), each named:
+    one of them would make xheight refuse all of them."""
+    try:
+        from .ftrender import Renderer
+        with Renderer() as r:
+            why = {f: w for f in fonts if (w := r.unreadable(f))}
+    except Exception:  # noqa: BLE001 - no freetype-py: the report itself says so
+        return fonts
+    for f, w in why.items():
+        print(f"\nfonttune xheight: {os.path.basename(f)} not measured: {w}")
+    return [f for f in fonts if f not in why]
+
+
 def measured(fonts):
     """The fonts xheight measures: one per family, or, for a package of very many,
     those of the families GNOME uses (failing that, one font)."""
     from .system import usage_pt, usage_sizes
+    fonts = readable(fonts)
+    if not fonts:
+        return []
     regs = families(fonts)
     if len(regs) <= MAX_FAMILIES:
         return list(regs.values()) or [regular(fonts)]
     sizes = usage_sizes()
-    used = [f for name, f in regs.items()
-            if usage_pt(name, sizes)[1] != usage_pt("", [])[1]] or [regular(list(regs.values()))]
-    print(f"\nfonttune xheight: {len(regs) - len(used)} more families not measured (only those "
-          "GNOME uses are); run `fonttune xheight FONT` for one of them")
+    used = [f for name, f in regs.items() if usage_pt(name, sizes)[1] != usage_pt("", [])[1]]
+    why = "only those GNOME uses are"
+    if not used:
+        used, why = [regular(list(regs.values()))], "GNOME uses none of them, so only one is"
+    if len(regs) > len(used):
+        print(f"\nfonttune xheight: {len(regs) - len(used)} more families not measured ({why}); "
+              "run `fonttune xheight FONT` for one of them")
     return used
 
 
 def unbaked(fonts):
     """The fonts darken can measure: those without darkening baked in."""
-    from .darken import baked
+    try:
+        from .darken import baked
+    except Exception:  # noqa: BLE001 - no freetype-py: the report itself says so
+        return fonts
 
     def clean(f):
         try:
@@ -77,8 +101,9 @@ def _call(title, module, argv, note=""):
     try:
         from importlib import import_module
         import_module(f"{__package__}.{module}").main(argv)
-    except SystemExit:  # argparse already printed why
-        pass
+    except SystemExit as e:  # argparse printed why and exits with a number
+        if isinstance(e.code, str):
+            print(f"  {e.code}")
     except Exception as e:  # noqa: BLE001 - a report must not fail the build
         print(f"  {module} skipped: {type(e).__name__}: {e}")
     sys.stdout.flush()
@@ -112,13 +137,16 @@ def run(cfg, fonts, hs):
                 print(f"\nfonttune {name}: skipped: it measures a single font, and these are all "
                       "collections")
         return
-    if cfg.get("xheight"):
+    if cfg.get("xheight") and (picked := measured(single)):
         # the bytecode runs only when there is one and the desktop hints at medium/full
         mode = "full" if cfg.get("hint") and hs in ("medium", "full") else "slight"
-        _call(f"xheight ({mode})", "xheight", [*measured(single), "--mode", mode], NOHINT_XHEIGHT
+        _call(f"xheight ({mode})", "xheight", [*picked, "--mode", mode], NOHINT_XHEIGHT
               if cfg.get("nohint") else "")
     if cfg.get("darken"):
         if plain := unbaked(single):
+            if len(plain) < len(single):
+                print(f"\nfonttune darken: {len(single) - len(plain)} of these fonts have darkening "
+                      "baked in (bake_darkening): the system-wide curve would darken them twice")
             _call("darken", "darken", [regular(plain), "--ink", str(cfg["darken"])], NOHINT_DARKEN
                   if cfg.get("nohint") else "")
         else:
