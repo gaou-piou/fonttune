@@ -971,9 +971,25 @@ def test_xheight_suggests_a_near_size_or_nohint(tmp_path):
     from fonttune.xheight import advise
     assert "12.5 pt is clean, 0.5 pt away" in advise(12, [12.5, 14], 0.03, 0.0)
     assert "nohint" in advise(11, [12.5], -0.002, -0.032) and "x/H" not in advise(11, [], 0.1, float("nan"))
+    # no clean size near: say which size nearby comes closest, and where the clean one is
+    near = [(10.5, 0.047, -0.03), (11, -0.002, -0.032), (11.5, 0.075, -0.001)]
+    out = advise(11, [12.5], -0.002, -0.032, near=near)
+    assert "stay at 11 pt" in out and "12.5 pt, 1.5 pt away" in out and "nohint" in out, out
+    out = advise(11, [], 0.05, -0.04, near=[(10.5, 0.01, -0.02), (11, 0.05, -0.04)])
+    assert "10.5 pt comes closest" in out and "+1.0%" in out and "-2.0%" in out, out
+    # equal as printed: the size in use wins
+    out = advise(11, [], 0.0, -0.032, near=[(10.5, 0.032, 0.0), (11, 0.0, -0.032)])
+    assert "stay at 11 pt" in out, out
+    # both changes count: 10.8 pt has the smaller worst one, 11 pt the smaller two together
+    out = advise(11, [], -0.002, -0.032, near=[(10.8, 0.018, -0.030), (11, -0.002, -0.032)])
+    assert "stay at 11 pt" in out, out
+    # sizes near the one in use are tried every 0.1 pt, not only those listed:
+    # Adwaita Sans is clean from 12.2 pt
+    r = run("xheight", "--pt", "12", font, env=desktop(tmp_path, "Adwaita Sans 12"))
+    assert r.returncode == 0 and "12.2 pt is clean, 0.2 pt away" in r.stdout, r.stdout
     # Adwaita Sans: 12 pt +3.0% (not clean), 12.5 pt clean; 11 pt -3.2% x/H, nothing clean near
     r = run("xheight", "--pt", "12,12.5", font, env=desktop(tmp_path, "Adwaita Sans 12"))
-    assert r.returncode == 0 and "12.5 pt is clean, 0.5 pt away" in r.stdout, r.stdout
+    assert r.returncode == 0 and "12.2 pt is clean, 0.2 pt away" in r.stdout, r.stdout
     r = run("xheight", "--pt", "12.5", font, env=desktop(tmp_path, "Adwaita Sans 11"))
     out = " ".join(r.stdout.split())
     assert "at the size it is used at (11 pt)" in out and "hintconf --style none" in out, out

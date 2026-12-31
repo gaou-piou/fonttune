@@ -64,23 +64,45 @@ def table(font, sizes, mode="slight", r=None, scale=1.0):
             r.close()
 
 
-NEAR = 0.5   # pt: how far from the interface size a clean size still counts as an answer
+NEAR = 0.5   # pt: how far from the interface size a size is still worth recommending
+STEP = 0.1   # pt: how finely the sizes around it are tried
+SCAN = 3     # pt: how far from it the nearest clean size is looked for
 
 
-def advise(now_pt, clean, dx, dr, where="the interface size"):
-    """What to do when the size a family is used at is not clean: a clean size
-    close by, else drawing the family unhinted (fonttune's nohint)."""
-    near = [c for c in clean if abs(c - now_pt) <= NEAR + 1e-9]
+def off(dx, dr):
+    """How far from the design a size is: the two changes together, percent, as printed."""
+    return round((abs(dx) + (0 if math.isnan(dr) else abs(dr))) * 100, 1)
+
+
+def changes(dx, dr):
     ratio = "" if math.isnan(dr) else f", lowercase against capitals {dr * 100:+.1f}%"
-    head = (f"  at {where} ({now_pt:g} pt) the x-height changes {dx * 100:+.1f}%"
-            f"{ratio}")
-    if near:
-        best = min(near, key=lambda c: abs(c - now_pt))
+    return f"{dx * 100:+.1f}%{ratio}"
+
+
+def advise(now_pt, clean, dx, dr, where="the interface size", near=()):
+    """What to do when the size a family is used at is not clean: a clean size
+    close by, else the size close by that comes closest (near: (pt, dx, dr) for
+    the sizes within NEAR, the one in use included), and drawing the family
+    unhinted (fonttune's nohint)."""
+    head = f"  at {where} ({now_pt:g} pt) the x-height changes {changes(dx, dr)}"
+    close = [c for c in clean if abs(c - now_pt) <= NEAR + 1e-9]
+    if close:
+        best = min(close, key=lambda c: abs(c - now_pt))
         return f"{head}: {best:g} pt is clean, {abs(best - now_pt):g} pt away"
-    return (f"{head}, and no size within {NEAR:g} pt of it is clean. To keep the design at "
-            f"the size you use, draw this family unhinted: nohint (FONTTUNE_NOHINT=true in "
-            f"the fonttune packages; `fonttune hintconf --style none FONT...` writes the "
-            f"fontconfig rule): the x-height then stays exact at every size")
+    text = f"{head}, and no size within {NEAR:g} pt of it is clean."
+    if near:
+        pt, x, r = min(near, key=lambda s: (off(*s[1:]), abs(s[0] - now_pt)))
+        if abs(pt - now_pt) < 0.01:
+            text += f" Best here: stay at {now_pt:g} pt, no size that close does better."
+        else:
+            text += f" Best here: {pt:g} pt comes closest, with the x-height {changes(x, r)}."
+    if clean:
+        far = min(clean, key=lambda c: abs(c - now_pt))
+        text += (f" The nearest clean size is {far:g} pt, {abs(far - now_pt):g} pt away: text "
+                 f"gets visibly {'larger' if far > now_pt else 'smaller'}.")
+    return (f"{text} To keep the design at the size you use, draw this family unhinted: nohint "
+            f"(FONTTUNE_NOHINT=true in the fonttune packages; `fonttune hintconf --style none "
+            f"FONT...` writes the fontconfig rule): the x-height then stays exact at every size")
 
 
 def main(argv=None):
@@ -142,8 +164,16 @@ def main(argv=None):
             print(f"  clean sizes: {', '.join(f'{c:g} pt' for c in clean) or 'none'}")
             at = [row for row in rows if abs(row[0] - now) < 0.01] or table(f, [now], a.mode, r, scale)
             if not ok(*at[0][3:5]):
-                print(textwrap.fill(advise(now * 72 / 96 / scale, clean, at[0][3], at[0][4],
-                                           "the size it is used at"),
+                now_pt = round(now * 72 / 96 / scale, 2)
+                k = round(SCAN / STEP)
+                by = [p for p in (round(now_pt + i * STEP, 2) for i in range(-k, k + 1))
+                      if 1 <= p * 96 / 72 * scale < 10000]
+                fine = [(p, row[3], row[4]) for p, row in zip(by, table(
+                    f, [round(p * 96 / 72 * scale, 2) for p in by], a.mode, r, scale))]
+                near = [s for s in fine if abs(s[0] - now_pt) <= NEAR + 1e-9]
+                found = sorted({*clean, *(p for p, dx, dr in fine if ok(dx, dr))})
+                print(textwrap.fill(advise(now_pt, found, at[0][3], at[0][4],
+                                           "the size it is used at", near),
                                     78, subsequent_indent="  "))
             print()
     print("change: hinted against exact x-height; x/H: lowercase against capitals (n/a: no 'H'). "
