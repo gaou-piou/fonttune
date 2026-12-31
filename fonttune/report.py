@@ -45,16 +45,26 @@ def families(fonts):
 
 
 def readable(fonts):
-    """fonts without those FreeType cannot measure (bitmap emoji...), each named:
-    one of them would make xheight refuse all of them."""
+    """fonts without those that cannot be measured (bitmap emoji, a broken table), each
+    named: one of them would make xheight fail for all, or be picked for darken."""
     try:
         from .ftrender import Renderer
+        from .xheight import has_opsz
         with Renderer() as r:
-            why = {f: w for f in fonts if (w := r.unreadable(f))}
+            why = {}
+            for f in fonts:
+                try:
+                    if reason := r.unreadable(f):
+                        why[f] = reason
+                    else:
+                        has_opsz(f)
+                except Exception as e:  # noqa: BLE001 - that font is left out
+                    why[f] = str(e)
     except Exception:  # noqa: BLE001 - no freetype-py: the report itself says so
         return fonts
     for f, w in why.items():
-        print(f"\nfonttune xheight: {os.path.basename(f)} not measured: {w}")
+        name = os.path.basename(f).encode(errors="replace").decode()
+        print(f"\nfonttune: {name} not measured: {w}")
     return [f for f in fonts if f not in why]
 
 
@@ -62,7 +72,6 @@ def measured(fonts):
     """The fonts xheight measures: one per family, or, for a package of very many,
     those of the families GNOME uses (failing that, one font)."""
     from .system import usage_pt, usage_sizes
-    fonts = readable(fonts)
     if not fonts:
         return []
     regs = families(fonts)
@@ -136,6 +145,9 @@ def run(cfg, fonts, hs):
             if cfg.get(name):
                 print(f"\nfonttune {name}: skipped: it measures a single font, and these are all "
                       "collections")
+        return
+    single = readable(single)
+    if not single:
         return
     if cfg.get("xheight") and (picked := measured(single)):
         # the bytecode runs only when there is one and the desktop hints at medium/full

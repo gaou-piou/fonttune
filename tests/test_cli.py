@@ -1458,3 +1458,30 @@ def test_report_prints_why_a_report_gave_up(monkeypatch, capsys):
     monkeypatch.setattr(darken, "main", main)
     report._call("darken", "darken", [])
     assert "no 'o' to measure" in capsys.readouterr().out
+
+
+def test_report_leaves_unusable_fonts_out_of_both_reports(tmp_path, monkeypatch, capsys):
+    pytest.importorskip("freetype")
+    sys.path.insert(0, str(BIN.parent.parent))
+    from fonttune import ftrender, xheight
+
+    good = _named_font(tmp_path, "B", "Regular")
+    emoji = _named_font(tmp_path, "A", "Regular")
+    broken = _named_font(tmp_path, "0", "Regular")
+    odd = str(tmp_path / "x\udcff.ttf")   # a name that is not UTF-8
+    Path(odd).write_bytes(Path(good).read_bytes())
+    real = xheight.has_opsz
+
+    def has_opsz(f):
+        if f == broken:
+            raise ValueError("bad fvar")
+        return real(f)
+
+    monkeypatch.setattr(xheight, "has_opsz", has_opsz)
+    monkeypatch.setattr(ftrender.Renderer, "unreadable",
+                        lambda self, f: "bitmap font" if f in (emoji, odd) else "")
+    calls, out = _reports(monkeypatch, capsys, {"xheight": True, "darken": "2.5"},
+                          [emoji, broken, odd, good])
+    assert calls["xheight"] == [good, "--mode", "slight"], out
+    assert calls["darken"] == [good, "--ink", "2.5"] and "bad fvar" in out, out
+    out.encode()   # printable on a UTF-8 terminal
