@@ -236,8 +236,10 @@ def advice(cfg, hs=None, has_trak=True, state=None):
         add("system", "gasp only matters to FreeType when the bytecode runs (hintmedium/full); "
                       "otherwise it is for Windows/Wine and validators")
     if cfg.get("xheight"):
-        add("system", "x-height report: set the GNOME interface font to one of the sizes it "
-                      "marks clean (gsettings set org.gnome.desktop.interface font-name)")
+        add("system", "x-height report: the sizes are not known yet, it lists them at the end "
+                      "of the build (under 'fonttune xheight', line 'clean sizes:' and the advice "
+                      "below it). Set them with gsettings set org.gnome.desktop.interface "
+                      "font-name, or monospace-font-name for a terminal family")
     if cfg.get("darken"):
         add("system", "darken report: its FREETYPE_PROPERTIES line goes in "
                       "~/.config/environment.d/*.conf (log in again)"
