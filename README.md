@@ -161,10 +161,11 @@ the hmtx advance, so one constant moves every instance alike.
 
 The last three questions pick reports that run after the steps on the built
 fonts and change nothing: `check` (empty, `basic` or `fontbakery`; default
-`basic`), `xheight` (true/false: the clean UI sizes of the font closest to
-Regular, measured the way this desktop hints) and `darken` (empty or the ink
-gain in percent, above 0 and at most 20: prints the `FREETYPE_PROPERTIES` line
-for it). Flags `--check`, `--xheight`, `--darken`; env `FONTTUNE_CHECK`,
+`basic`), `xheight` (true/false: the clean UI sizes of each family's font
+closest to Regular, measured the way this desktop hints; above 8 families, only
+the families GNOME uses) and `darken` (empty or the ink gain in percent, above 0
+and at most 20: prints the `FREETYPE_PROPERTIES` line for it, fitted on a font
+without darkening baked in, skipped when all have it). Flags `--check`, `--xheight`, `--darken`; env `FONTTUNE_CHECK`,
 `FONTTUNE_XHEIGHT`, `FONTTUNE_DARKEN`. A failing report is printed and skipped,
 never stops the build. xheight and darken need python-freetype-py; without it
 `configure` skips them and says why.

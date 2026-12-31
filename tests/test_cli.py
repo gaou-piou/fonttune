@@ -1340,3 +1340,56 @@ def test_xheight_names_the_nearest_clean_size_beyond_the_scan(tmp_path, monkeypa
     xheight.main(["--pt", "12.5", font])
     out = " ".join(capsys.readouterr().out.split())
     assert "stay at 24 pt" in out and "20.8 pt, 3.2 pt away" in out, out
+
+
+def _named_font(tmp_path, family, style, weight=400, upm=1000):
+    from fontTools.fontBuilder import FontBuilder
+    from fontTools.pens.ttGlyphPen import TTGlyphPen
+
+    fb = FontBuilder(upm, isTTF=True)
+    fb.setupGlyphOrder([".notdef"])
+    fb.setupCharacterMap({})
+    fb.setupGlyf({".notdef": TTGlyphPen(None).glyph()})
+    fb.setupHorizontalMetrics({".notdef": (500, 0)})
+    fb.setupHorizontalHeader()
+    fb.setupNameTable({"familyName": family, "styleName": style})
+    fb.setupOS2(usWeightClass=weight)
+    fb.setupPost()
+    path = tmp_path / f"{family}-{style}.ttf"
+    fb.save(path)
+    return str(path)
+
+
+def _reports(monkeypatch, capsys, cfg, fonts, used=()):
+    sys.path.insert(0, str(BIN.parent.parent))
+    from fonttune import report, system
+
+    calls = {}
+    monkeypatch.setattr(report, "_call",
+                        lambda title, module, argv, note="": calls.__setitem__(module, argv))
+    monkeypatch.setattr(system, "usage_sizes", lambda: [(f, 11.0, "font") for f in used])
+    report.run(cfg, fonts, "slight")
+    return calls, capsys.readouterr().out
+
+
+def test_report_xheight_measures_every_family(tmp_path, monkeypatch, capsys):
+    a = _named_font(tmp_path, "A", "Regular")
+    bold = _named_font(tmp_path, "A", "Bold", 700)
+    b = _named_font(tmp_path, "B", "Regular")
+    calls, _ = _reports(monkeypatch, capsys, {"xheight": True}, [bold, a, b])
+    assert calls["xheight"] == [a, b, "--mode", "slight"]
+    # a package with very many families: only those GNOME uses, and say so
+    many = [_named_font(tmp_path, f"F{i:02}", "Regular") for i in range(10)]
+    calls, out = _reports(monkeypatch, capsys, {"xheight": True}, many, used=["F03"])
+    assert calls["xheight"] == [many[3], "--mode", "slight"] and "9 more families" in out, out
+    calls, out = _reports(monkeypatch, capsys, {"xheight": True}, many)
+    assert calls["xheight"] == [many[0], "--mode", "slight"] and "9 more families" in out, out
+
+
+def test_report_darken_skips_baked_fonts(tmp_path, monkeypatch, capsys):
+    baked = _named_font(tmp_path, "A", "Regular", upm=16000)
+    plain = _named_font(tmp_path, "B", "Regular")
+    calls, _ = _reports(monkeypatch, capsys, {"darken": "2.5"}, [baked, plain])
+    assert calls["darken"] == [plain, "--ink", "2.5"]
+    calls, out = _reports(monkeypatch, capsys, {"darken": "2.5"}, [baked])
+    assert "darken" not in calls and "skipped" in out and "baked" in out, out
